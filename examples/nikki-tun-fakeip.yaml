@@ -34,17 +34,17 @@ dns:
     - 223.5.5.5
     - 223.6.6.6
 
-# 域名嗅探（fake-ip 模式下推荐折衷配置）：
+# 域名嗅探（fake-ip 模式下可选，默认关闭以节省 R2S CPU）：
 # - fake-ip 域名靠映射表还原，不依赖嗅探；
-# - parse-pure-ip: true：对纯 IP 连接（real-ip 域名/硬编码 IP）嗅探还原域名，写入 SniffHost 供规则匹配；
-# - override-destination: false：不替换目标为嗅探域名、不重新解析，保留原目标 IP，避免 CDN 重解析掉速；
-# - 仅 HTTP 单独开启 override-destination；若 R2S CPU 偏高或异常，可把 parse-pure-ip 改回 false。
+# - 关闭后，fake-ip-filter 中 real-ip 的域名（cn_domain / direct-domain 等）只能按 IP/GEOIP 规则匹配；
+# - 如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，把 enable 改为 true 并采用折衷参数：
+#   parse-pure-ip: true（写入 SniffHost 供规则匹配）、override-destination: false（不重解析目标 IP），仅 HTTP override。
 sniffer:
-  enable: true
-  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下保持 false 避免多余嗅探
+  enable: false
+  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下保持 false
   force-dns-mapping: false
   # 对所有未获取到域名的流量强制嗅探（官方默认 true）；开启后纯 IP 连接可还原域名参与规则匹配
-  parse-pure-ip: true
+  parse-pure-ip: false
   # 是否用嗅探结果作为实际访问目标（官方默认 true）；
   # 全局 false + HTTP true：规则可按嗅探域名匹配（SniffHost），但不重解析目标 IP
   override-destination: false
