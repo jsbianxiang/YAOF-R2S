@@ -34,24 +34,23 @@ dns:
     - 223.5.5.5
     - 223.6.6.6
 
-# 域名嗅探：对 fake-ip 域名是兜底，对 fake-ip-filter 中设为 real-ip 的域名
-# （如 cn_domain / private_domain）可从 TLS SNI / HTTP Host / QUIC SNI 还原域名，供规则匹配。
+# 域名嗅探（精准分流优先）：
+# - fake-ip 域名靠映射表还原，不依赖嗅探；
+# - fake-ip-filter 中走 real-ip 的域名（如 cn_domain / private_domain）靠 TLS SNI / HTTP Host / QUIC SNI 还原域名；
+# - 硬编码 IP、绕过 DNS 的连接靠 parse-pure-ip 还原域名，才能按域名规则精准分流。
+# 代价：R2S 的 CPU 占用略高于保守配置；若只求省资源，可把 force-dns-mapping / parse-pure-ip 改回 false。
 sniffer:
-  # 官方示例中为 false 只是默认关闭；需要嗅探时设为 true
   enable: true
-  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下基本无关，
-  # 保持 false 避免对已有映射的连接做多余嗅探
-  force-dns-mapping: false
-  # 对所有未获取到域名的流量强制嗅探（官方默认 true）；R2S 上保持 false 省 CPU，
-  # 若需要嗅探硬编码 IP 的连接再改 true
-  parse-pure-ip: false
-  # 是否用嗅探结果作为实际访问目标（官方默认 true）；
-  # 全局 false + HTTP true 是保守组合：只匹配规则，不重解析目标 IP
-  override-destination: false
+  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下基本无关，精准优先保持 true
+  force-dns-mapping: true
+  # 对所有未获取到域名的流量强制嗅探（官方默认 true）；硬编码 IP / 绕过 DNS 的连接也能按域名分流
+  parse-pure-ip: true
+  # 用嗅探出的域名作为实际访问目标（官方默认 true）：规则按域名匹配，代理端可按域名远端解析，
+  # 直连则按域名重新解析。若遇到个别 CDN 站点因重解析落到不同 IP，可在对应协议下单独设为 false。
+  override-destination: true
   sniff:
     HTTP:
       ports: [80, 8080-8880]
-      override-destination: true
     TLS:
       ports: [443, 8443]
     QUIC:
@@ -116,7 +115,8 @@ tun:
 #   uci commit dhcp
 #   /etc/init.d/dnsmasq restart
 #
-# 验证：在 LAN 设备上执行 nslookup baidu.com 192.168.2.1，返回 198.18.x.x 即 fake-ip 生效。
+# 验证：在 LAN 设备上执行 nslookup baidu.com 192.168.2.1，返回 198.18.x.x 即 fake-ip 生效；
+# 在 mihomo 面板的“连接”列表中查看 sniffHost 字段，可确认嗅探出的域名是否参与规则匹配。
 # 另请保持防火墙“软件/硬件流量卸载”关闭；route-exclude-address-set 引用 rule-providers
 # 中的规则集名（如 cn_ip），不是需要手动创建的 nft set。
 #
