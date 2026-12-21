@@ -1,5 +1,5 @@
 #!/bin/sh
-# 出厂默认设置：仅修改 LAN 地址。
+# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址（光猫拨号 + R2S 二级路由）。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），失败返回非 0，脚本保留到下次开机重试。
 
@@ -7,6 +7,12 @@
 # LAN 地址：24.10 及更早版本 netmask 默认 255.255.255.0，可写 "192.168.1.1"；
 # 25.12 及以后必须使用 CIDR 写法。
 lan_ip_address="192.168.2.1/24"
+
+# WAN 静态地址：R2S 的 WAN 口接在光猫 LAN（192.168.1.0/24）下，固定为 192.168.1.2；
+# 网关为光猫地址 192.168.1.1，DNS 使用阿里公共 DNS（不依赖光猫 DNS 转发）。
+wan_ip_address="192.168.1.2/24"
+wan_gateway="192.168.1.1"
+wan_dns_servers="223.5.5.5 223.6.6.6"
 
 # ======================== 公共逻辑 ========================
 # 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
@@ -41,7 +47,60 @@ configure_lan() {
 	echo "LAN ipaddr set to $lan_ip_address"
 }
 
+# 仅在 network.wan 存在时改写：proto 为空/dhcp/已是目标静态地址才写入；
+# 已是其他协议（如 pppoe）或已配置为其他静态地址时视为用户自定义，保留不动。
+configure_wan_static() {
+	local current_proto current_ip current_gw current_dns desired server
+
+	if ! uci -q get network.wan >/dev/null 2>&1; then
+		echo "network.wan not found, skip"
+		return 0
+	fi
+
+	desired=""
+	for server in $wan_dns_servers; do
+		desired="${desired}${desired:+ }$server"
+	done
+
+	current_proto="$(uci -q get network.wan.proto)"
+	current_ip="$(uci -q get network.wan.ipaddr)"
+	current_gw="$(uci -q get network.wan.gateway)"
+	current_dns="$(uci -q get network.wan.dns)"
+
+	if [ "$current_proto" = "static" ] && [ "$current_ip" = "$wan_ip_address" ] && \
+		[ "$current_gw" = "$wan_gateway" ] && [ "$current_dns" = "$desired" ]; then
+		echo "network.wan already static $wan_ip_address"
+		return 0
+	fi
+	case "$current_proto" in
+		""|"dhcp"|"static") ;;
+		*)
+			echo "network.wan proto already customized ($current_proto), keep it"
+			return 0
+			;;
+	esac
+	if [ "$current_proto" = "static" ] && [ -n "$current_ip" ] && [ "$current_ip" != "$wan_ip_address" ]; then
+		echo "network.wan already customized static ($current_ip), keep it"
+		return 0
+	fi
+
+	uci set network.wan.proto='static' || return 1
+	uci set network.wan.ipaddr="$wan_ip_address" || return 1
+	uci set network.wan.gateway="$wan_gateway" || return 1
+	# 25.12 使用 CIDR 写法，清理旧配置可能残留的 netmask / peerdns 字段
+	uci -q delete network.wan.netmask || true
+	uci -q delete network.wan.peerdns || true
+	uci -q delete network.wan.dns || true
+	for server in $wan_dns_servers; do
+		uci add_list "network.wan.dns=$server" || return 1
+	done
+	uci commit network || return 1
+	echo "network.wan set to static $wan_ip_address (gateway $wan_gateway, dns $desired)"
+}
+
 # ======================== 执行 ========================
+# 两项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
+configure_wan_static || rc=1
 exit $rc
