@@ -1,17 +1,378 @@
-# Nikki（仅内核模式）+ TUN + fake-ip + 精准嗅探 建议配置
+# ============================================================================
+# Nikki（仅内核模式）+ TUN + fake-ip + 精准嗅探 完整配置模板
 #
 # 说明：
 # - 本文件位于 examples/，不会被打包进固件，也不会自动启用。
-# - 将下面的 dns / sniffer / tun / rules 段合并进你现有的 mihomo config.yaml，
-#   保留原有的 proxies / proxy-groups 以及 rule-providers 定义。
-# - 策略组名称（直接连接 / 默认代理 / 漏网之鱼 / 各业务组）沿用你现有配置。
-# - 规则集名称需与你的 rule-providers 保持一致；文末给出 cn_ip 的示例来源。
-# - 更精简的 TUN + fake-ip 片段见 examples/nikki-tun-fakeip.yaml。
+# - 基于用户实际配置脱敏整理，已修复以下问题：
+#   1. sniffer.skip-domain 只接受域名通配（原误填 fake-ip-filter 规则语法）；
+#   2. nameserver-policy 的 fakeip-filter_domain / trackerslist_domain 补上 rule-set: 前缀；
+#   3. 规则顺序调整为 DNS 服务 -> STUN/BT tracker -> UDP 443 拦截；
+#   4. 补充 doh.360.cn / dns.cloudflare.com 规则。
+# - 使用前请替换：
+#   * proxy-providers.provider1 / provider2 的 url 为你的订阅链接（或本地 provider 文件）；
+#   * external-controller 的 secret、mixed-port 的 authentication 为强口令；
+#   * 如你的 R2S WAN 口不是 eth0，请修改 interface-name。
+# - 策略组名称、规则集名称与本地规则保持一致；rule-providers 中 URL 可按需替换镜像。
+# ============================================================================
+
+# ====== 锚点区域 ======
+# === 订阅锚点 ===
+Anchor_PR:
+  &Anchor_PR {
+    type: http,
+    interval: 86400,
+    proxy: DIRECT,
+    size-limit: 0,
+    health-check:
+      {
+        enable: true,
+        url: https://www.gstatic.com/generate_204,
+        interval: 600,
+        timeout: 5000,
+        lazy: true,
+        expected-status: 204,
+      },
+  }
+
+# === 出站锚点 ===
+# 默认代理
+Anchor_PG:
+  &Anchor_PG {
+    type: select,
+    proxies:
+      [
+        自动选择,
+        香港策略,
+        台湾策略,
+        新加坡策略,
+        马来西亚策略,
+        日本策略,
+        韩国策略,
+        美国策略,
+        英国策略,
+        德国策略,
+        其他策略,
+        Kitty,
+        Mcii,
+        直接连接,
+      ],
+  }
+# 代理优先
+Anchor_OP:
+  &Anchor_OP {
+    type: select,
+    proxies:
+      [
+        默认代理,
+        自动选择,
+        香港策略,
+        台湾策略,
+        新加坡策略,
+        马来西亚策略,
+        日本策略,
+        韩国策略,
+        美国策略,
+        英国策略,
+        德国策略,
+        其他策略,
+        Kitty,
+        Mcii,
+        直接连接,
+      ],
+  }
+Anchor_LD:
+  &Anchor_LD {
+    type: select,
+    proxies:
+      [
+        直接连接,
+        默认代理,
+        自动选择,
+        香港策略,
+        台湾策略,
+        新加坡策略,
+        马来西亚策略,
+        日本策略,
+        韩国策略,
+        美国策略,
+        英国策略,
+        德国策略,
+        其他策略,
+        Kitty,
+        Mcii,
+      ],
+  }
+Anchor_DR: &Anchor_DR { type: select, proxies: [DIRECT], hidden: true }
+
+# ══ 策略锚点 ══
+Anchor_HS:
+  &Anchor_HS {
+    type: select,
+    url: "https://www.gstatic.com/generate_204",
+    interval: 600,
+    lazy: true,
+    empty-fallback: REJECT,
+    timeout: 5000,
+    max-failed-times: 5,
+    exclude-type: "DIRECT",
+    exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
+    expected-status: 204,
+    include-all: true,
+  }
+
+Anchor_FB:
+  &Anchor_FB {
+    type: fallback,
+    url: "https://www.gstatic.com/generate_204",
+    interval: 600,
+    lazy: true,
+    empty-fallback: REJECT,
+    timeout: 5000,
+    max-failed-times: 5,
+    exclude-type: "DIRECT",
+    exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
+    expected-status: 204,
+    use: ["provider1"],
+    include-all: false,
+    hidden: true,
+  }
+Anchor_UT:
+  &Anchor_UT {
+    type: url-test,
+    url: "https://www.gstatic.com/generate_204",
+    interval: 600,
+    tolerance: 50,
+    lazy: true,
+    empty-fallback: REJECT,
+    timeout: 5000,
+    max-failed-times: 5,
+    exclude-type: "DIRECT",
+    exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
+    expected-status: 204,
+    use: ["provider1"],
+    include-all: false,
+    hidden: true,
+  }
+# ══ 规则锚点 ══
+Anchor_DN_MRS:
+  &Anchor_DN_MRS { type: http, interval: 86400, behavior: domain, format: mrs }
+Anchor_IP_MRS:
+  &Anchor_IP_MRS { type: http, interval: 86400, behavior: ipcidr, format: mrs }
+Anchor_DN_YAML:
+  &Anchor_DN_YAML {
+    type: http,
+    interval: 86400,
+    behavior: domain,
+    format: yaml,
+  }
+# ══ DNS 锚点 ══
+Anchor_Direct_DNS: &Anchor_Direct_DNS
+  - https://dns.alidns.com/dns-query
+  - https://doh.360.cn/dns-query
+  - https://doh.pub/dns-query
+
+Anchor_Proxy_DNS: &Anchor_Proxy_DNS
+  - https://dns.google/dns-query
+  - https://dns.quad9.net/dns-query
+  - https://dns.cloudflare.com/dns-query
+
+# ══ 区域锚点 ══
+# 香港
+Anchor_HK: &Anchor_HK "(?i)(香港|🇭🇰|\\bHK\\b|Hong[ _-]?Kong)"
+
+# 台湾
+Anchor_TW: &Anchor_TW "(?i)(台湾|🇹🇼|\\bTW\\b|Taiwan|中华民国)"
+
+# 新加坡
+Anchor_SG: &Anchor_SG "(?i)(新加坡|🇸🇬|\\bSG\\b|Singapore)"
+
+# 马来西亚
+Anchor_MY: &Anchor_MY "(?i)(马来西亚|🇲🇾|\\bMY\\b|Malaysia)"
+
+# 日本
+Anchor_JP: &Anchor_JP "(?i)(日本|🇯🇵|\\bJP\\b|Japan|日本国)"
+
+# 韩国
+Anchor_KR: &Anchor_KR "(?i)(韩国|🇰🇷|\\bKR\\b|South[ _-]?Korea|Korea)"
+
+# 美国
+Anchor_US: &Anchor_US "(?i)(美国|🇺🇸|\\bUS\\b|\\bUSA\\b|United[ _-]?States|America)"
+
+# 英国
+Anchor_UK: &Anchor_UK "(?i)(英国|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|Great[ _-]?Britain|United[ _-]?Kingdom|England|Scotland|Wales|London)"
+
+# 德国
+Anchor_DE: &Anchor_DE "(?i)(德国|🇩🇪|\\bDE\\b|\\bGER\\b|Germany|Deutschland)"
+
+# 其他
+Anchor_OT: &Anchor_OT "^(?!.*(?i)(香港|🇭🇰|\\bHK\\b|Hong[ _-]?Kong|新加坡|🇸🇬|\\bSG\\b|Singapore|日本|🇯🇵|\\bJP\\b|Japan|日本国|韩国|🇰🇷|\\bKR\\b|South[ _-]?Korea|Korea|美国|🇺🇸|\\bUS\\b|USA|United[ _-]?States|America|台湾|🇹🇼|\\bTW\\b|Taiwan|中华民国|英国|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|Great[ _-]?Britain|United[ _-]?Kingdom|England|London|德国|🇩🇪|\\bDE\\b|\\bGER\\b|Germany|Deutschland|马来西亚|🇲🇾|\\bMY\\b|Malaysia)).*$"
+
+# 全部正常可用节点
+Anchor_AL: &Anchor_AL "^(?!.*(?i)(DIRECT|直接连接|群|邀请|返利|循环|官网|客服|网站|网址|获取|订阅|流量|到期|机场|下次|版本|官址|备用|过期|已用|联系|邮箱|工单|贩卖|通知|倒卖|防止|国内|地址|频道|无法|说明|使用|提示|特别|访问|支持|教程|关注|更新|作者|加入|USE|USED|TOTAL|EXPIRE|EMAIL|Panel|Channel|Author)).*$"
+
+# ====== 节点订阅 ======
+# 将 “订阅链接占位” 替换为所用机场订阅；订阅条数不够可新增，注意开头缩进，不同条数前方 “机场名” 不能重复。
+proxy-providers:
+  provider1:
+    {
+      <<: *Anchor_PR,
+      url: "订阅链接占位，请替换为你的订阅链接",
+      path: ./proxy-providers/provider1.yaml,
+      override: { additional-prefix: "[Kitty] " },
+    }
+  provider2:
+    {
+      <<: *Anchor_PR,
+      url: "订阅链接占位，请替换为你的订阅链接",
+      path: ./proxy-providers/provider2.yaml,
+      override: { additional-prefix: "[Mcii] " },
+    }
+
+# ====== 核心配置 ======
+# === 代理端口 ===
+mixed-port: 7890
+
+# === 全局配置 ===
+allow-lan: true
+
+bind-address: "*"
+
+# 模板默认放得较宽；建议收紧为 192.168.2.0/24、127.0.0.0/8、::1/128
+lan-allowed-ips:
+  - 0.0.0.0/0
+  - "::/0"
+lan-disallowed-ips:
+  - 192.168.1.0/24
+  - fe80::/10
+
+# 模板默认口令，请修改为强口令
+authentication:
+  - "mihomo:12345678"
+skip-auth-prefixes:
+  - 127.0.0.1/8
+  - "::1/128"
+  - 192.168.2.0/24
+
+mode: rule
+
+log-level: warning
 
 ipv6: true
-mode: rule
-log-level: info
 
+keep-alive-interval: 15
+keep-alive-idle: 15
+disable-keep-alive: false
+
+find-process-mode: "off"
+
+external-controller: "0.0.0.0:9090"
+# 模板默认密钥，请修改；也可改为 192.168.2.1:9090 仅监听 LAN
+secret: "123456789"
+external-ui: ui
+external-ui-name: zashboard
+external-ui-url: https://gh-proxy.com/https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip
+
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+unified-delay: true
+
+tcp-concurrent: true
+
+# R2S 的 WAN 口；如实际不是 eth0 请修改
+interface-name: eth0
+
+# routing-mark: 6666
+
+geodata-mode: true
+geodata-loader: memconservative
+geo-auto-update: false
+geo-update-interval: 24
+geox-url:
+  geoip: "https://gh-proxy.com/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+  geosite: "https://gh-proxy.com/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+  mmdb: "https://gh-proxy.com/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/country.mmdb"
+  asn: "https://gh-proxy.com/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/GeoLite2-ASN.mmdb"
+
+global-ua: clash.meta
+
+etag-support: true
+
+# === 实验性内容配置 ===
+experimental:
+  quic-go-disable-gso: false
+  quic-go-disable-ecn: true
+  dialer-ip4p-convert: false
+
+# === TUN 配置 ===
+tun:
+  enable: true
+  stack: mips
+  auto-route: true
+  auto-redirect: true
+  auto-detect-interface: true
+  dns-mode: hijack
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  device: utun0
+  mtu: 9000
+  strict-route: true
+  gso: true
+  gso-max-size: 65536
+  inet6-address: [fdfe:dcba:9876::1/126]
+  udp-timeout: 300
+  endpoint-independent-nat: false
+  # cn_ip 目标在 nftables 层绕过 TUN，减少 mihomo 连接数；
+  # 引用 rule-providers 中的规则集名（behavior: ipcidr），不是手动创建的 nft set
+  route-exclude-address-set:
+    - cn_ip
+  route-exclude-address:
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - fc00::/7
+    - fe80::/10
+
+# ══ 嗅探功能（精准分流优先）══
+# - fake-ip 域名已带域名，不依赖嗅探；
+# - real-ip 域名与硬编码 IP 连接靠 parse-pure-ip 还原域名后匹配域名规则；
+# - skip-domain 只接受域名通配（不能写 RULE-SET,DOMAIN 规则语法），且尽量小，
+#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名。
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  force-domain:
+    - +.v2ex.com
+  skip-domain:
+    - '+.mijia.cloud'
+    - '+.lan'
+    - '+.local'
+    - '+.home.arpa'
+  # 可按需按设备/目标排除嗅探（真正省 CPU）：
+  # skip-src-address:
+  #   - 192.168.0.3/32
+  # skip-dst-address:
+  #   - 192.168.0.3/32
+
+hosts:
+  openwrt.lan: [192.168.2.1]
+  # dns.alidns.com: [223.5.5.5, 223.6.6.6, 2400:3200::1, 2400:3200:baba::1]
+  # doh.pub: [1.12.12.12, 120.53.53.53]
+  # dns.google: [8.8.8.8, 8.8.4.4, 2001:4860:4860::8888, 2001:4860:4860::8844]
+  # dns.quad9.net: [9.9.9.11, 149.112.112.11, 2620:fe::11, 2620:fe::fe:11]
+
+# ══ DNS 配置 ══
 dns:
   enable: true
   cache-algorithm: arc
@@ -53,7 +414,6 @@ dns:
     # Google 相关服务
     - DOMAIN-SUFFIX,services.googleapis.cn,fake-ip
     - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,fake-ip
-
     # ==================== AI 服务 ====================
     - RULE-SET,openai_domain,fake-ip
     - RULE-SET,anthropic_domain,fake-ip
@@ -78,7 +438,6 @@ dns:
     - RULE-SET,proxy-domain,fake-ip
     - RULE-SET,jp-domain,fake-ip
     - RULE-SET,geolocation-!cn,fake-ip
-
     # ==================== 中国域名直连 ====================
     - RULE-SET,cn_domain,real-ip
 
@@ -86,20 +445,6 @@ dns:
     - MATCH,fake-ip
 
   fake-ip-ttl: 1
-
-  # 锚点先定义，供 nameserver-policy 引用
-  # 默认 DNS 走代理 DNS；节点域名解析与直连 DNS 走国内 DNS
-  nameserver: &Anchor_Proxy_DNS
-    - https://dns.google/dns-query
-    - https://dns.quad9.net/dns-query
-    - https://dns.cloudflare.com/dns-query
-  proxy-server-nameserver: &Anchor_Direct_DNS
-    - https://dns.alidns.com/dns-query
-    - https://doh.360.cn/dns-query
-    - https://doh.pub/dns-query
-  direct-nameserver: *Anchor_Direct_DNS
-  direct-nameserver-follow-policy: false
-
   nameserver-policy:
     "rule-set:private_domain": *Anchor_Direct_DNS
     "+.gh-proxy.com": *Anchor_Direct_DNS
@@ -110,7 +455,7 @@ dns:
     "dns.google": *Anchor_Proxy_DNS
     "dns.cloudflare.com": *Anchor_Proxy_DNS
     "dns.quad9.net": *Anchor_Proxy_DNS
-    # STUN 等需要真实 IP 的域名：直连（注意必须带 rule-set: 前缀）
+    # STUN 等需要真实 IP 的域名：直连（必须带 rule-set: 前缀）
     "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
     "rule-set:trackerslist_domain": *Anchor_Direct_DNS
     "+.services.googleapis.cn": *Anchor_Proxy_DNS
@@ -135,64 +480,342 @@ dns:
     "rule-set:jp-domain": *Anchor_Proxy_DNS
     "rule-set:geolocation-!cn": *Anchor_Proxy_DNS
     "rule-set:cn_domain": *Anchor_Direct_DNS
+  nameserver: *Anchor_Proxy_DNS
+  proxy-server-nameserver: *Anchor_Direct_DNS
+  direct-nameserver: *Anchor_Direct_DNS
+  direct-nameserver-follow-policy: false
 
-# 精准分流优先的域名嗅探：
-# - fake-ip 域名已带域名，不依赖嗅探；
-# - real-ip 域名与硬编码 IP 连接靠 parse-pure-ip 还原域名后匹配域名规则；
-# - skip-domain 尽量小：只放“real-ip 且只按 IP 规则处理/嗅探易误判”的域名，
-#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名；
-#   skip-domain 只接受域名通配（如 +.example.com），不能写 RULE-SET,DOMAIN-SUFFIX 规则语法。
-sniffer:
-  enable: true
-  force-dns-mapping: true
-  parse-pure-ip: true
-  override-destination: true
-  sniff:
-    HTTP:
-      ports: [80, 8080-8880]
-    TLS:
-      ports: [443, 8443]
-    QUIC:
-      ports: [443, 8443]
-  force-domain:
-    - +.v2ex.com
-  skip-domain:
-    - +.mijia.cloud
-    - +.lan
-    - +.local
-    - +.home.arpa
-  # 可按需按设备/目标排除嗅探（真正省 CPU）：
-  # skip-src-address:
-  #   - 192.168.2.50/32
+# ══ 服务组 ══
+proxy-groups:
+  - {
+      name: 默认代理,
+      <<: *Anchor_PG,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Rocket.png,
+    }
+  - {
+      name: ChatGPT,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/ChatGPT.png,
+    }
+  - {
+      name: Claude,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Claude.png,
+    }
+  - {
+      name: Gemini,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Gemini.png,
+    }
+  - {
+      name: YouTube,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/YouTube.png,
+    }
+  - {
+      name: Google,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Google.png,
+    }
+  - {
+      name: GitHub,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/GitHub.png,
+    }
+  - {
+      name: Bing,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Bing.png,
+    }
+  - {
+      name: OneDrive,
+      <<: *Anchor_LD,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/OneDrive.png,
+    }
+  - {
+      name: Microsoft,
+      <<: *Anchor_LD,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Microsoft.png,
+    }
+  - {
+      name: Apple,
+      <<: *Anchor_LD,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Apple.png,
+    }
+  - {
+      name: TikTok,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/TikTok.png,
+    }
+  - {
+      name: Twitter(X),
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Twitter.png,
+    }
+  - {
+      name: Telegram,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Telegram.png,
+    }
+  - {
+      name: Spotify,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Spotify.png,
+    }
+  - {
+      name: Speedtest,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Speedtest.png,
+    }
+  - {
+      name: 漏网之鱼,
+      <<: *Anchor_OP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/MATCH.png,
+    }
+  - {
+      name: 直接连接,
+      <<: *Anchor_DR,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/China.png,
+    }
 
-tun:
-  enable: true
-  stack: mips
-  auto-route: true
-  auto-redirect: true
-  auto-detect-interface: true
-  dns-mode: hijack
-  dns-hijack:
-    - any:53
-    - tcp://any:53
-  device: utun0
-  mtu: 9000
-  strict-route: true
-  gso: true
-  gso-max-size: 65536
-  inet6-address: [fdfe:dcba:9876::1/126]
-  udp-timeout: 300
-  endpoint-independent-nat: false
-  route-exclude-address:
-    - 192.168.0.0/16
-    - 10.0.0.0/8
-    - 172.16.0.0/12
-    - fc00::/7
-    - fe80::/10
-  # cn_ip 目标在 nftables 层绕过 TUN，减少 mihomo 连接数；
-  # 引用 rule-providers 中的规则集名（behavior: ipcidr），不是手动创建的 nft set
-  route-exclude-address-set:
-    - cn_ip
+  # ══ 地区策略组 ══
+  # 香港
+  - {
+      name: 香港策略,
+      <<: *Anchor_HS,
+      proxies: [香港自动, 香港故转],
+      filter: *Anchor_HK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/HK.png,
+    }
+  - {
+      name: 香港故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_HK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/HK.png,
+    }
+  - {
+      name: 香港自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_HK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/HK.png,
+    }
+
+  # 台湾
+  - {
+      name: 台湾策略,
+      <<: *Anchor_HS,
+      proxies: [台湾自动, 台湾故转],
+      filter: *Anchor_TW,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/TW.png,
+    }
+  - {
+      name: 台湾故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_TW,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/TW.png,
+    }
+  - {
+      name: 台湾自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_TW,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/TW.png,
+    }
+
+  # 日本
+  - {
+      name: 日本策略,
+      <<: *Anchor_HS,
+      proxies: [日本自动, 日本故转],
+      filter: *Anchor_JP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/JP.png,
+    }
+  - {
+      name: 日本故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_JP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/JP.png,
+    }
+  - {
+      name: 日本自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_JP,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/JP.png,
+    }
+
+  # 新加坡
+  - {
+      name: 新加坡策略,
+      <<: *Anchor_HS,
+      proxies: [新加坡自动, 新加坡故转],
+      filter: *Anchor_SG,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/SG.png,
+    }
+  - {
+      name: 新加坡故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_SG,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/SG.png,
+    }
+  - {
+      name: 新加坡自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_SG,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/SG.png,
+    }
+
+  # 马来西亚
+  - {
+      name: 马来西亚策略,
+      <<: *Anchor_HS,
+      proxies: [马来西亚自动, 马来西亚故转],
+      filter: *Anchor_MY,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/MY.png,
+    }
+  - {
+      name: 马来西亚故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_MY,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/MY.png,
+    }
+  - {
+      name: 马来西亚自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_MY,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/MY.png,
+    }
+
+  # 韩国
+  - {
+      name: 韩国策略,
+      <<: *Anchor_HS,
+      proxies: [韩国自动, 韩国故转],
+      filter: *Anchor_KR,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/KR.png,
+    }
+  - {
+      name: 韩国故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_KR,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/KR.png,
+    }
+  - {
+      name: 韩国自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_KR,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/KR.png,
+    }
+
+  # 美国
+  - {
+      name: 美国策略,
+      <<: *Anchor_HS,
+      proxies: [美国自动, 美国故转],
+      filter: *Anchor_US,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/US.png,
+    }
+  - {
+      name: 美国故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_US,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/US.png,
+    }
+  - {
+      name: 美国自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_US,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/US.png,
+    }
+
+  # 英国
+  - {
+      name: 英国策略,
+      <<: *Anchor_HS,
+      proxies: [英国自动, 英国故转],
+      filter: *Anchor_UK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/UK.png,
+    }
+  - {
+      name: 英国故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_UK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/UK.png,
+    }
+  - {
+      name: 英国自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_UK,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/UK.png,
+    }
+
+  # 德国
+  - {
+      name: 德国策略,
+      <<: *Anchor_HS,
+      proxies: [德国自动, 德国故转],
+      filter: *Anchor_DE,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/DE.png,
+    }
+  - {
+      name: 德国故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_DE,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/DE.png,
+    }
+  - {
+      name: 德国自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_DE,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/DE.png,
+    }
+
+  # 其他地区
+  - {
+      name: 其他策略,
+      <<: *Anchor_HS,
+      proxies: [其他自动, 其他故转],
+      filter: *Anchor_OT,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Other.png,
+    }
+  - {
+      name: 其他故转,
+      <<: *Anchor_FB,
+      filter: *Anchor_OT,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Other.png,
+    }
+  - {
+      name: 其他自动,
+      <<: *Anchor_UT,
+      filter: *Anchor_OT,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Other.png,
+    }
+  # 机场订阅一
+  - {
+      name: Kitty,
+      <<: *Anchor_UT,
+      filter: *Anchor_AL,
+      use: [provider1],
+      include-all: false,
+      hidden: false,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
+    }
+  # 机场订阅二
+  - {
+      name: Mcii,
+      <<: *Anchor_UT,
+      filter: *Anchor_AL,
+      use: [provider2],
+      include-all: false,
+      hidden: false,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
+    }
+  # 自动选择（全部节点）
+  - {
+      name: 自动选择,
+      <<: *Anchor_UT,
+      filter: *Anchor_AL,
+      hidden: false,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
+    }
 
 rules:
   # ==================== 内网直连 ====================
@@ -268,32 +891,179 @@ rules:
   # 仅在确需拦截境外 DNS over TLS（DoT）时启用；启用会阻断手机私人 DNS，谨慎
   # - AND,((DST-PORT,853),(NOT,((RULE-SET,cn_ip)))),REJECT
 
-# ==================== rule-providers 示例 ====================
-# 其余规则集（private_domain / private_ip / fakeip-filter_domain /
-# trackerslist_domain / 各业务域名集 / direct-domain / proxy-domain /
-# jp-domain / geolocation-!cn / cn_domain / 各 ip 集）沿用你现有定义，
-# 注意名称需与 dns.fake-ip-filter、dns.nameserver-policy、rules 中一致。
-#
-# cn_ip 可直接使用 MetaCubeX/meta-rules-dat 的 geoip/cn.mrs（含 IPv4 + IPv6）：
-# rule-providers:
-#   cn_ip:
-#     type: http
-#     behavior: ipcidr
-#     format: mrs
-#     url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
-#     path: ./ruleset/cn_ip.mrs
-#     interval: 86400
-#     # proxy: DIRECT   # GitHub 直连失败时改为代理组名或 gh-proxy 镜像地址
-#
-# ==================== 路由器 dnsmasq 手动配置 ====================
-# Nikki 仅内核模式不会自动改 dnsmasq：
-#   uci set dhcp.@dnsmasq[0].noresolv='1'
-#   uci -q delete dhcp.@dnsmasq[0].server
-#   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
-#   uci commit dhcp
-#   /etc/init.d/dnsmasq restart
-#
-# 验证：
-# - LAN 设备 nslookup baidu.com 192.168.2.1 返回 198.18.x.x 即 fake-ip 生效；
-# - mihomo 面板连接列表查看 sniffHost 与规则命中，确认 real-ip 域名能还原并命中域名规则；
-# - 保持防火墙软件/硬件流量卸载关闭。
+rule-providers:
+  # 来自 DustinWin 规则（STUN 等需真实 IP 的域名、BT 公共 tracker）
+  fakeip-filter_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/fakeip-filter.mrs",
+      path: ./ruleset/fakeip-filter_domain.mrs,
+    }
+  trackerslist_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/trackerslist.mrs",
+      path: ./ruleset/trackerslist_domain.mrs,
+    }
+
+  # ══ 域名规则 ══
+  private_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/private.mrs",
+      path: ./rule-providers/private_domain.mrs,
+    }
+  openai_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/openai.mrs",
+      path: ./rule-providers/openai_domain.mrs,
+    }
+  anthropic_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/anthropic.mrs",
+      path: ./rule-providers/anthropic_domain.mrs,
+    }
+  google-gemini_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/google-gemini.mrs",
+      path: ./rule-providers/google-gemini_domain.mrs,
+    }
+  youtube_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/youtube.mrs",
+      path: ./rule-providers/youtube_domain.mrs,
+    }
+  google_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/google.mrs",
+      path: ./rule-providers/google_domain.mrs,
+    }
+  github_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/github.mrs",
+      path: ./rule-providers/github_domain.mrs,
+    }
+  bing_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/bing.mrs",
+      path: ./rule-providers/bing_domain.mrs,
+    }
+  onedrive_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/onedrive.mrs",
+      path: ./rule-providers/onedrive_domain.mrs,
+    }
+  microsoft_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/microsoft.mrs",
+      path: ./rule-providers/microsoft_domain.mrs,
+    }
+  apple_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/apple.mrs",
+      path: ./rule-providers/apple_domain.mrs,
+    }
+  tiktok_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/tiktok.mrs",
+      path: ./rule-providers/tiktok_domain.mrs,
+    }
+  twitter_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/twitter.mrs",
+      path: ./rule-providers/twitter_domain.mrs,
+    }
+  telegram_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/telegram.mrs",
+      path: ./rule-providers/telegram_domain.mrs,
+    }
+  spotify_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/spotify.mrs",
+      path: ./rule-providers/spotify_domain.mrs,
+    }
+  speedtest_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/category-speedtest.mrs",
+      path: ./rule-providers/speedtest_domain.mrs,
+    }
+  geolocation-!cn:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/geolocation-!cn.mrs",
+      path: ./rule-providers/geolocation-!cn.mrs,
+    }
+  cn_domain:
+    {
+      <<: *Anchor_DN_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/cn.mrs",
+      path: ./rule-providers/cn_domain.mrs,
+    }
+
+  # ══ IP 规则 ══
+  private_ip:
+    {
+      <<: *Anchor_IP_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/private.mrs",
+      path: ./rule-providers/private_ip.mrs,
+    }
+  google_ip:
+    {
+      <<: *Anchor_IP_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/google.mrs",
+      path: ./rule-providers/google_ip.mrs,
+    }
+  telegram_ip:
+    {
+      <<: *Anchor_IP_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/telegram.mrs",
+      path: ./rule-providers/telegram_ip.mrs,
+    }
+  twitter_ip:
+    {
+      <<: *Anchor_IP_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/twitter.mrs",
+      path: ./rule-providers/twitter_ip.mrs,
+    }
+  cn_ip:
+    {
+      <<: *Anchor_IP_MRS,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/cn.mrs",
+      path: ./rule-providers/cn_ip.mrs,
+    }
+
+  # 来自 jsbianxiang 规则
+  direct-domain:
+    {
+      <<: *Anchor_DN_YAML,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/direct-domain.yaml",
+      path: ./ruleset/direct-domain.yaml,
+    }
+  proxy-domain:
+    {
+      <<: *Anchor_DN_YAML,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/proxy-domain.yaml",
+      path: ./ruleset/proxy-domain.yaml,
+    }
+  jp-domain:
+    {
+      <<: *Anchor_DN_YAML,
+      url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/jp-domain.yaml",
+      path: ./ruleset/jp-domain.yaml,
+    }
