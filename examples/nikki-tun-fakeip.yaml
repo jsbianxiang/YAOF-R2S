@@ -1,0 +1,78 @@
+# Nikki（仅内核模式）+ TUN + fake-ip 参考配置片段
+#
+# 用法：将下面的 dns / tun 段合并进你现有的 mihomo config.yaml，
+#       保留原有的 proxies / proxy-groups / rules；不要整体覆盖已有配置。
+# 说明：本文件位于仓库 examples/ 目录，不会被打包进固件，也不会自动启用。
+
+ipv6: true
+mode: rule
+log-level: info
+
+dns:
+  enable: true
+  # 供路由器 dnsmasq 转发（127.0.0.1#1053）；Nikki 仅内核模式不会自动改 dnsmasq
+  listen: 0.0.0.0:1053
+  ipv6: true
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter:
+    - '*.lan'
+    - '*.local'
+    - '+.msftconnecttest.com'
+    - '+.msftncsi.com'
+  default-nameserver:
+    - 223.5.5.5
+    - 223.6.6.6
+  nameserver:
+    - 223.5.5.5
+    - 223.6.6.6
+  proxy-server-nameserver:
+    - 223.5.5.5
+    - 223.6.6.6
+
+tun:
+  enable: true
+  # mihomo 自研协议栈（默认）；异常时可尝试 mixed / system
+  stack: mips
+  auto-route: true
+  # 仅 Linux，依赖 auto-route；用 nftables 重定向 TCP 到 TUN
+  auto-redirect: true
+  auto-detect-interface: true
+  # 显式开启 DNS 劫持（Linux 下 auto-route 默认也会启用）
+  dns-mode: hijack
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  device: utun0
+  mtu: 9000
+  strict-route: true
+  gso: true
+  gso-max-size: 65536
+  # 需要顶层 ipv6: true 且 dns.ipv6: true 才会生效
+  inet6-address: [fdfe:dcba:9876::1/126]
+  udp-timeout: 300
+  endpoint-independent-nat: false
+  # 私网 / ULA / 链路本地绕过 TUN，避免访问光猫或局域网设备被拉进代理
+  route-exclude-address:
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - fc00::/7
+    - fe80::/10
+
+# 规则：请保留/替换为你现有的 rules，最后一条通常为 MATCH,<代理组名>。示例：
+# rules:
+#   - GEOIP,CN,DIRECT
+#   - MATCH,Proxy
+#
+# 路由器 dnsmasq 需手动配置（Nikki 仅内核模式不会自动改；LuCI 路径：
+# 网络 -> DHCP/DNS -> 常规设置，DNS 转发填 127.0.0.1#1053，勾选“忽略解析文件”）：
+#   uci set dhcp.@dnsmasq[0].noresolv='1'
+#   uci -q delete dhcp.@dnsmasq[0].server
+#   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
+#   uci commit dhcp
+#   /etc/init.d/dnsmasq restart
+#
+# 验证：在 LAN 设备上执行 nslookup baidu.com 192.168.2.1，返回 198.18.x.x 即 fake-ip 生效。
+# 另请保持防火墙“软件/硬件流量卸载”关闭；本配置未使用 route-exclude-address-set，
+# 如自行添加 cn_ip 等 set，请先确认 nftables 中存在对应集合。

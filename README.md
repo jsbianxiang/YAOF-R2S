@@ -18,6 +18,20 @@
 - 将 WAN 改为静态地址 `192.168.1.2/24`、网关 `192.168.1.1`、DNS `223.5.5.5 223.6.6.6`（仅在 WAN 为默认 DHCP 或已是目标值时改写，其他协议/静态地址保留用户自定义）。
 - 将 WAN6 的 DNS 设为阿里公共 IPv6 DNS `2400:3200::1 2400:3200:baba::1` 并关闭 `peerdns`（仅在 dns 为空或已是目标值时写入，其他自定义 DNS 保留）。
 
+### Nikki 仅内核 + TUN + fake-ip 参考配置
+
+- 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)（位于 `examples/`，**不会打包进固件，也不会自动启用**）。
+- 使用方式：把其中的 `dns` / `tun` 段合并进现有 mihomo `config.yaml`，保留原有的 `proxies`、`proxy-groups`、`rules`。
+- Nikki 仅内核模式不会改动 dnsmasq，需手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
+```sh
+uci set dhcp.@dnsmasq[0].noresolv='1'
+uci -q delete dhcp.@dnsmasq[0].server
+uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
+uci commit dhcp
+/etc/init.d/dnsmasq restart
+```
+- 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
+
 ### 构建流程
 
 - 仅保留单个 R2S 构建工作流 `R2S-OpenWrt.yml`（已合并原矩阵工作流），移除 X86 / R2C / R3S / R4S 及缓存清理工作流。
