@@ -14,6 +14,9 @@ wan_ip_address="192.168.1.2/24"
 wan_gateway="192.168.1.1"
 wan_dns_servers="223.5.5.5 223.6.6.6"
 
+# WAN6 DNS：忽略 RA 下发的 DNS，固定使用阿里公共 IPv6 DNS。
+wan6_dns_servers="2400:3200::1 2400:3200:baba::1"
+
 # ======================== 公共逻辑 ========================
 # 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
 exec >/tmp/zzzz-yaof-lan-ip.log 2>&1
@@ -98,9 +101,44 @@ configure_wan_static() {
 	echo "network.wan set to static $wan_ip_address (gateway $wan_gateway, dns $desired)"
 }
 
+# 仅在 network.wan6 存在时改写：dns 为空或已是目标值时写入 peerdns=0 + 阿里 IPv6 DNS；
+# 已配置为其他非空 dns 时视为用户自定义，保留不动。
+configure_wan6_dns() {
+	local current_dns desired server
+
+	if ! uci -q get network.wan6 >/dev/null 2>&1; then
+		echo "network.wan6 not found, skip"
+		return 0
+	fi
+
+	desired=""
+	for server in $wan6_dns_servers; do
+		desired="${desired}${desired:+ }$server"
+	done
+
+	current_dns="$(uci -q get network.wan6.dns)"
+	if [ "$current_dns" = "$desired" ]; then
+		echo "network.wan6 DNS already $desired"
+		return 0
+	fi
+	if [ -n "$current_dns" ]; then
+		echo "network.wan6 DNS already customized ($current_dns), keep it"
+		return 0
+	fi
+
+	uci set network.wan6.peerdns=0 || return 1
+	uci -q delete network.wan6.dns || true
+	for server in $wan6_dns_servers; do
+		uci add_list "network.wan6.dns=$server" || return 1
+	done
+	uci commit network || return 1
+	echo "network.wan6 DNS set to $desired (peerdns=0)"
+}
+
 # ======================== 执行 ========================
-# 两项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
+# 各项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
 configure_wan_static || rc=1
+configure_wan6_dns || rc=1
 exit $rc
