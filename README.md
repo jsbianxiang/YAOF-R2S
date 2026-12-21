@@ -59,7 +59,19 @@ python3 scripts/compare-upstream.py /tmp/upstream 20 "QiuSimons/YAOF@25.12"
 
 - [Releases](https://github.com/jsbianxiang/YAOF-R2S/releases)
 
-## 许可与鸣谢
+## 默认网络
 
-- 基于 [QiuSimons/YAOF](https://github.com/QiuSimons/YAOF)，遵循 GPL-3.0，见 `LICENSE`。
-- 预编译软件源：[QiuSimons/OpenWrt-Add](https://github.com/QiuSimons/OpenWrt-Add)。
+- LAN：`192.168.2.1/24`（管理地址 `http://192.168.2.1`）
+- WAN：静态 `192.168.1.2/24`，网关 `192.168.1.1`（光猫），DNS `223.5.5.5 223.6.6.6`
+- WAN6：DNS `2400:3200::1 2400:3200:baba::1`（`peerdns=0`，保留原生 IPv6 直通）
+
+## 许可
+
+- 本项目基于 [QiuSimons/YAOF](https://github.com/QiuSimons/YAOF)，遵循 GPL-3.0，见 `LICENSE`；本仓库的修改部分同样以 GPL-3.0 发布。
+
+## 致谢上游
+
+- 感谢 [QiuSimons/YAOF](https://github.com/QiuSimons/YAOF)：本仓库的构建框架、`scripts/`、`profiles/` 与包列表均来自该项目，感谢 QiuSimons 及上游贡献者的持续维护。
+- 感谢 [QiuSimons/OpenWrt-Add](https://github.com/QiuSimons/OpenWrt-Add)：提供预编译 APK 签名源及 Nikki、mihomo、FlowCone、SQM、Bandix、AppDPI 等插件包。
+- 感谢 [OpenWrt](https://openwrt.org/)：提供官方 ImageBuilder 与开源固件基础。
+- 同时感谢上游 README 致谢的 [ImmortalWrt](https://github.com/immortalwrt)、[coolsnowwolf](https://github.com/coolsnowwolf)、[Lienol](https://github.com/Lienol)、[NoTengoBattery](https://github.com/NoTengoBattery)、[tty228](https://github.com/tty228)、[destan19](https://github.com/destan19)、[jerrykuku](https://github.com/jerrykuku)、[lisaac](https://github.com/lisaac)、[rufengsuixing](https://github.com/rufengsuixing)、[ElonH](https://github.com/ElonH)、[NateLol](https://github.com/NateLol)、[kiddin9](https://github.com/kiddin9)、[AmadeusGhost](https://github.com/AmadeusGhost)、[1715173329](https://github.com/1715173329)、[vernesong](https://github.com/vernesong) 等开源项目与作者。

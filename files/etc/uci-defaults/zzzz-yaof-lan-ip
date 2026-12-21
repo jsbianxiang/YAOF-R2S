@@ -1,5 +1,5 @@
 #!/bin/sh
-# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址（光猫拨号 + R2S 二级路由）。
+# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址、配置 WAN6 DNS（光猫拨号 + R2S 二级路由）。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），失败返回非 0，脚本保留到下次开机重试。
 

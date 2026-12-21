@@ -78,6 +78,7 @@ def render_package_section(title, our_file, upstream_file):
     excluded = sorted(up_active_set & our_excluded_set)
     local_only = sorted(our_active_set - up_active_set)
     stale_excluded = sorted(our_excluded_set - up_active_set - up_excluded_set)
+    upstream_dropped = sorted(our_active_set & up_excluded_set)
     common = sorted(up_active_set & our_active_set)
 
     out.append(f"- 上游启用 {len(up_active_set)} 个，本地启用 {len(our_active_set)} 个，两边一致 {len(common)} 个")
@@ -112,6 +113,12 @@ def render_package_section(title, our_file, upstream_file):
         out.append(f"**本地排除但上游列表未出现（如防止依赖自动选中的项，可按需保留）：{len(stale_excluded)} 个**")
         out.append("")
         out.append("- " + "、".join(f"`{p}`" for p in stale_excluded))
+        out.append("")
+
+    if upstream_dropped:
+        out.append(f"**上游已排除但本地仍启用（需确认是否移除）：{len(upstream_dropped)} 个**")
+        out.append("")
+        out.append("- " + "、".join(f"`{p}`" for p in upstream_dropped))
         out.append("")
 
     return out
