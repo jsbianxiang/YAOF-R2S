@@ -18,7 +18,7 @@
 
 ### 构建流程
 
-- 仅保留 R2S 构建工作流（`R2S-OpenWrt.yml` + `OpenWrt-Matrix.yml`），移除 X86 / R2C / R3S / R4S 及缓存清理工作流。
+- 仅保留单个 R2S 构建工作流 `R2S-OpenWrt.yml`（已合并原矩阵工作流），移除 X86 / R2C / R3S / R4S 及缓存清理工作流。
 - `scripts/build.sh` 仅支持 `rockchip` 目标。
 
 ## 构建
