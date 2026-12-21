@@ -34,23 +34,25 @@ dns:
     - 223.5.5.5
     - 223.6.6.6
 
-# 域名嗅探（精准分流优先）：
+# 域名嗅探（fake-ip 模式下推荐保守配置）：
 # - fake-ip 域名靠映射表还原，不依赖嗅探；
-# - fake-ip-filter 中走 real-ip 的域名（如 cn_domain / private_domain）靠 TLS SNI / HTTP Host / QUIC SNI 还原域名；
-# - 硬编码 IP、绕过 DNS 的连接靠 parse-pure-ip 还原域名，才能按域名规则精准分流。
-# 代价：R2S 的 CPU 占用略高于保守配置；若只求省资源，可把 force-dns-mapping / parse-pure-ip 改回 false。
+# - 实测 fake-ip 模式下保守配置更稳、更省 R2S CPU，避免多余嗅探/重解析造成掉速；
+# - 仅当需要还原 real-ip 域名或硬编码 IP 连接的域名时，再改精准优先：
+#   force-dns-mapping: true / parse-pure-ip: true / override-destination: true
 sniffer:
   enable: true
-  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下基本无关，精准优先保持 true
-  force-dns-mapping: true
-  # 对所有未获取到域名的流量强制嗅探（官方默认 true）；硬编码 IP / 绕过 DNS 的连接也能按域名分流
-  parse-pure-ip: true
-  # 用嗅探出的域名作为实际访问目标（官方默认 true）：规则按域名匹配，代理端可按域名远端解析，
-  # 直连则按域名重新解析。若遇到个别 CDN 站点因重解析落到不同 IP，可在对应协议下单独设为 false。
-  override-destination: true
+  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下保持 false 避免多余嗅探
+  force-dns-mapping: false
+  # 对所有未获取到域名的流量强制嗅探（官方默认 true）；R2S 保持 false 省 CPU，
+  # 若需要嗅探硬编码 IP / real-ip 域名连接再改 true
+  parse-pure-ip: false
+  # 是否用嗅探结果作为实际访问目标（官方默认 true）；
+  # 全局 false + HTTP true 是稳定组合：只匹配规则，不重解析目标 IP，避免 CDN 落点变化
+  override-destination: false
   sniff:
     HTTP:
       ports: [80, 8080-8880]
+      override-destination: true
     TLS:
       ports: [443, 8443]
     QUIC:
@@ -62,9 +64,12 @@ sniffer:
   # 跳过嗅探结果的域名：嗅探解析出域名后若命中此处，会丢弃嗅探结果（不写 SniffHost、不覆盖目标），
   # 连接退回按纯 IP 规则匹配。适合“real-ip 且只按 IP/直连处理”或 SNI 异常易误判的域名；
   # 不要无脑把 fake-ip-filter 的 real-ip 域名全抄过来，否则这些域名会失去域名规则匹配、无法精准分流。
-  # 注意：该判断发生在解析之后，解析开销仍在；想真正省 CPU 用 skip-src/dst-address 或关 parse-pure-ip。
+  # 只接受域名通配（如 +.example.com），不能写 RULE-SET,DOMAIN 规则语法。
   skip-domain:
     - +.mijia.cloud
+    - +.lan
+    - +.local
+    - +.home.arpa
   # 可按需排除指定客户端/目标地址的嗅探：
   # skip-src-address:
   #   - 192.168.0.3/32

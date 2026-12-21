@@ -335,19 +335,20 @@ tun:
     - fc00::/7
     - fe80::/10
 
-# ══ 嗅探功能（精准分流优先）══
-# - fake-ip 域名已带域名，不依赖嗅探；
-# - real-ip 域名与硬编码 IP 连接靠 parse-pure-ip 还原域名后匹配域名规则；
-# - skip-domain 只接受域名通配（不能写 RULE-SET,DOMAIN 规则语法），且尽量小，
-#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名。
+# ══ 嗅探功能（fake-ip 模式下推荐保守配置）══
+# 实测：fake-ip 模式下保守配置更稳、更省 CPU；多数域名走 fake-ip 已带域名，不依赖嗅探。
+# 仅当需要还原 real-ip 域名/硬编码 IP 连接的域名时，再改为精准优先：
+#   force-dns-mapping: true / parse-pure-ip: true / override-destination: true
+# skip-domain 只接受域名通配（不能写 RULE-SET,DOMAIN 规则语法），且尽量小。
 sniffer:
   enable: true
-  force-dns-mapping: true
-  parse-pure-ip: true
-  override-destination: true
+  force-dns-mapping: false
+  parse-pure-ip: false
+  override-destination: false
   sniff:
     HTTP:
       ports: [80, 8080-8880]
+      override-destination: true
     TLS:
       ports: [443, 8443]
     QUIC:
