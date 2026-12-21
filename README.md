@@ -21,6 +21,7 @@
 ### Nikki 仅内核 + TUN + fake-ip 参考配置
 
 - 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)（位于 `examples/`，**不会打包进固件，也不会自动启用**）。
+- 整合后的完整建议配置见 [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml)：包含 DNS（fake-ip-filter + nameserver-policy）、精准分流 sniffer、TUN（含 `route-exclude-address-set: [cn_ip]`）以及配套 rules（STUN/BT tracker、DNS 服务、QUIC 拦截、业务分流、IP 规则与兜底）。
 - 使用方式：把其中的 `dns` / `tun` 段合并进现有 mihomo `config.yaml`，保留原有的 `proxies`、`proxy-groups`、`rules`。
 - Nikki 仅内核模式不会改动 dnsmasq，需手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
 ```sh

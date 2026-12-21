@@ -1,0 +1,292 @@
+# Nikki（仅内核模式）+ TUN + fake-ip + 精准嗅探 建议配置
+#
+# 说明：
+# - 本文件位于 examples/，不会被打包进固件，也不会自动启用。
+# - 将下面的 dns / sniffer / tun / rules 段合并进你现有的 mihomo config.yaml，
+#   保留原有的 proxies / proxy-groups 以及 rule-providers 定义。
+# - 策略组名称（直接连接 / 默认代理 / 漏网之鱼 / 各业务组）沿用你现有配置。
+# - 规则集名称需与你的 rule-providers 保持一致；文末给出 cn_ip 的示例来源。
+# - 更精简的 TUN + fake-ip 片段见 examples/nikki-tun-fakeip.yaml。
+
+ipv6: true
+mode: rule
+log-level: info
+
+dns:
+  enable: true
+  cache-algorithm: arc
+  prefer-h3: false
+  use-hosts: true
+  use-system-hosts: true
+  respect-rules: true
+  listen: "0.0.0.0:1053"
+  ipv6: true
+  default-nameserver:
+    - 223.5.5.5
+    - 223.6.6.6
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.0/15
+  # 公网基准测试段，避免浏览器把 fake-ip 判为局域网地址
+  fake-ip-range6: 2001:2::/48
+  fake-ip-filter-mode: rule
+  fake-ip-filter:
+    # ==================== 内网直连 ====================
+    - RULE-SET,private_domain,real-ip
+
+    # ==================== DNS 服务 ====================
+    # 国内 DNS 服务直连
+    - DOMAIN-SUFFIX,gh-proxy.com,real-ip
+    - DOMAIN,dns.18bit.cn,real-ip
+    - DOMAIN,dns.alidns.com,real-ip
+    - DOMAIN,doh.360.cn,real-ip
+    - DOMAIN,doh.pub,real-ip
+
+    # 国外 DNS 服务代理
+    - DOMAIN,dns.google,real-ip
+    - DOMAIN,dns.cloudflare.com,real-ip
+    - DOMAIN,dns.quad9.net,real-ip
+
+    # STUN 等需要真实 IP 的域名；BT 公共 tracker 域名
+    - RULE-SET,fakeip-filter_domain,real-ip
+    - RULE-SET,trackerslist_domain,real-ip
+
+    # Google 相关服务
+    - DOMAIN-SUFFIX,services.googleapis.cn,fake-ip
+    - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,fake-ip
+
+    # ==================== AI 服务 ====================
+    - RULE-SET,openai_domain,fake-ip
+    - RULE-SET,anthropic_domain,fake-ip
+    - RULE-SET,google-gemini_domain,fake-ip
+
+    # ==================== 常用海外服务 ====================
+    - RULE-SET,youtube_domain,fake-ip
+    - RULE-SET,google_domain,fake-ip
+    - RULE-SET,github_domain,fake-ip
+    - RULE-SET,bing_domain,fake-ip
+    - RULE-SET,onedrive_domain,fake-ip
+    - RULE-SET,microsoft_domain,fake-ip
+    - RULE-SET,apple_domain,fake-ip
+    - RULE-SET,tiktok_domain,fake-ip
+    - RULE-SET,twitter_domain,fake-ip
+    - RULE-SET,telegram_domain,fake-ip
+    - RULE-SET,spotify_domain,fake-ip
+    - RULE-SET,speedtest_domain,fake-ip
+
+    # ==================== 通用域名分流 ====================
+    - RULE-SET,direct-domain,real-ip
+    - RULE-SET,proxy-domain,fake-ip
+    - RULE-SET,jp-domain,fake-ip
+    - RULE-SET,geolocation-!cn,fake-ip
+
+    # ==================== 中国域名直连 ====================
+    - RULE-SET,cn_domain,real-ip
+
+    # ==================== 最终兜底 ====================
+    - MATCH,fake-ip
+
+  fake-ip-ttl: 1
+
+  # 锚点先定义，供 nameserver-policy 引用
+  # 默认 DNS 走代理 DNS；节点域名解析与直连 DNS 走国内 DNS
+  nameserver: &Anchor_Proxy_DNS
+    - https://dns.google/dns-query
+    - https://dns.cloudflare.com/dns-query
+  proxy-server-nameserver: &Anchor_Direct_DNS
+    - https://dns.alidns.com/dns-query
+    - https://doh.pub/dns-query
+  direct-nameserver: *Anchor_Direct_DNS
+  direct-nameserver-follow-policy: false
+
+  nameserver-policy:
+    "rule-set:private_domain": *Anchor_Direct_DNS
+    "+.gh-proxy.com": *Anchor_Direct_DNS
+    "dns.18bit.cn": *Anchor_Direct_DNS
+    "dns.alidns.com": *Anchor_Direct_DNS
+    "doh.360.cn": *Anchor_Direct_DNS
+    "doh.pub": *Anchor_Direct_DNS
+    "dns.google": *Anchor_Proxy_DNS
+    "dns.cloudflare.com": *Anchor_Proxy_DNS
+    "dns.quad9.net": *Anchor_Proxy_DNS
+    "+.services.googleapis.cn": *Anchor_Proxy_DNS
+    "+.xn--ngstr-lra8j.com": *Anchor_Proxy_DNS
+    "rule-set:openai_domain": *Anchor_Proxy_DNS
+    "rule-set:anthropic_domain": *Anchor_Proxy_DNS
+    "rule-set:google-gemini_domain": *Anchor_Proxy_DNS
+    "rule-set:youtube_domain": *Anchor_Proxy_DNS
+    "rule-set:google_domain": *Anchor_Proxy_DNS
+    "rule-set:github_domain": *Anchor_Proxy_DNS
+    "rule-set:bing_domain": *Anchor_Proxy_DNS
+    "rule-set:onedrive_domain": *Anchor_Proxy_DNS
+    "rule-set:microsoft_domain": *Anchor_Proxy_DNS
+    "rule-set:apple_domain": *Anchor_Proxy_DNS
+    "rule-set:tiktok_domain": *Anchor_Proxy_DNS
+    "rule-set:twitter_domain": *Anchor_Proxy_DNS
+    "rule-set:telegram_domain": *Anchor_Proxy_DNS
+    "rule-set:spotify_domain": *Anchor_Proxy_DNS
+    "rule-set:speedtest_domain": *Anchor_Proxy_DNS
+    "rule-set:direct-domain": *Anchor_Direct_DNS
+    "rule-set:proxy-domain": *Anchor_Proxy_DNS
+    "rule-set:jp-domain": *Anchor_Proxy_DNS
+    "rule-set:geolocation-!cn": *Anchor_Proxy_DNS
+    "rule-set:cn_domain": *Anchor_Direct_DNS
+
+# 精准分流优先的域名嗅探：
+# - fake-ip 域名已带域名，不依赖嗅探；
+# - real-ip 域名与硬编码 IP 连接靠 parse-pure-ip 还原域名后匹配域名规则；
+# - skip-domain 尽量小：只放“real-ip 且只按 IP 规则处理/嗅探易误判”的域名，
+#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名。
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  force-domain:
+    - +.v2ex.com
+  skip-domain:
+    - +.mijia.cloud
+    - +.lan
+    - +.local
+    - +.home.arpa
+  # 可按需按设备/目标排除嗅探（真正省 CPU）：
+  # skip-src-address:
+  #   - 192.168.2.50/32
+
+tun:
+  enable: true
+  stack: mips
+  auto-route: true
+  auto-redirect: true
+  auto-detect-interface: true
+  dns-mode: hijack
+  dns-hijack:
+    - any:53
+    - tcp://any:53
+  device: utun0
+  mtu: 9000
+  strict-route: true
+  gso: true
+  gso-max-size: 65536
+  inet6-address: [fdfe:dcba:9876::1/126]
+  udp-timeout: 300
+  endpoint-independent-nat: false
+  route-exclude-address:
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - fc00::/7
+    - fe80::/10
+  # cn_ip 目标在 nftables 层绕过 TUN，减少 mihomo 连接数；
+  # 引用 rule-providers 中的规则集名（behavior: ipcidr），不是手动创建的 nft set
+  route-exclude-address-set:
+    - cn_ip
+
+rules:
+  # ==================== 内网直连 ====================
+  - RULE-SET,private_domain,直接连接
+  - RULE-SET,private_ip,直接连接,no-resolve
+
+  # ==================== STUN / BT tracker ====================
+  # STUN 需要真实 IP，直连；BT tracker 默认直连，想屏蔽改为 REJECT
+  - RULE-SET,fakeip-filter_domain,直接连接
+  - RULE-SET,trackerslist_domain,直接连接
+  # - RULE-SET,trackerslist_domain,REJECT
+
+  # ==================== UDP 443 拦截 ====================
+  # 非中国域名且非中国 IP，拦截 QUIC / HTTP3（强制回退 TCP）
+  # 若希望国外 DNS 的 DoH3 也走代理，把下面的 DNS 服务规则移到本规则之前
+  - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip)))),REJECT
+
+  # ==================== DNS 服务 ====================
+  # 国内 DNS 服务直连
+  - DOMAIN-SUFFIX,gh-proxy.com,直接连接
+  - DOMAIN,dns.18bit.cn,直接连接
+  - DOMAIN,dns.alidns.com,直接连接
+  - DOMAIN,doh.360.cn,直接连接
+  - DOMAIN,doh.pub,直接连接
+  # 国外 DNS 服务代理
+  - DOMAIN,dns.google,默认代理
+  - DOMAIN,dns.cloudflare.com,默认代理
+  - DOMAIN,dns.quad9.net,默认代理
+
+  # ==================== Google 相关服务 ====================
+  - DOMAIN-SUFFIX,services.googleapis.cn,默认代理
+  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,默认代理
+
+  # ==================== AI 服务 ====================
+  - RULE-SET,openai_domain,ChatGPT
+  - RULE-SET,anthropic_domain,Claude
+  - RULE-SET,google-gemini_domain,Gemini
+
+  # ==================== 常用海外服务 ====================
+  - RULE-SET,youtube_domain,YouTube
+  - RULE-SET,google_domain,Google
+  - RULE-SET,github_domain,GitHub
+  - RULE-SET,bing_domain,Bing
+  - RULE-SET,onedrive_domain,OneDrive
+  - RULE-SET,microsoft_domain,Microsoft
+  - RULE-SET,apple_domain,Apple
+  - RULE-SET,tiktok_domain,TikTok
+  - RULE-SET,twitter_domain,Twitter(X)
+  - RULE-SET,telegram_domain,Telegram
+  - RULE-SET,spotify_domain,Spotify
+  - RULE-SET,speedtest_domain,Speedtest
+
+  # ==================== 通用域名分流 ====================
+  - RULE-SET,direct-domain,直接连接
+  - RULE-SET,proxy-domain,默认代理
+  - RULE-SET,jp-domain,日本策略
+  - RULE-SET,geolocation-!cn,默认代理
+
+  # ==================== 中国域名直连 ====================
+  - RULE-SET,cn_domain,直接连接
+
+  # ==================== IP 规则 ====================
+  - RULE-SET,google_ip,Google,no-resolve
+  - RULE-SET,telegram_ip,Telegram,no-resolve
+  - RULE-SET,twitter_ip,Twitter(X),no-resolve
+  - RULE-SET,cn_ip,直接连接,no-resolve
+
+  # ==================== 最终兜底 ====================
+  - MATCH,漏网之鱼
+
+  # ==================== 可选规则 ====================
+  # 仅在确需拦截境外 DNS over TLS（DoT）时启用；启用会阻断手机私人 DNS，谨慎
+  # - AND,((DST-PORT,853),(NOT,((RULE-SET,cn_ip)))),REJECT
+
+# ==================== rule-providers 示例 ====================
+# 其余规则集（private_domain / private_ip / fakeip-filter_domain /
+# trackerslist_domain / 各业务域名集 / direct-domain / proxy-domain /
+# jp-domain / geolocation-!cn / cn_domain / 各 ip 集）沿用你现有定义，
+# 注意名称需与 dns.fake-ip-filter、dns.nameserver-policy、rules 中一致。
+#
+# cn_ip 可直接使用 MetaCubeX/meta-rules-dat 的 geoip/cn.mrs（含 IPv4 + IPv6）：
+# rule-providers:
+#   cn_ip:
+#     type: http
+#     behavior: ipcidr
+#     format: mrs
+#     url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
+#     path: ./ruleset/cn_ip.mrs
+#     interval: 86400
+#     # proxy: DIRECT   # GitHub 直连失败时改为代理组名或 gh-proxy 镜像地址
+#
+# ==================== 路由器 dnsmasq 手动配置 ====================
+# Nikki 仅内核模式不会自动改 dnsmasq：
+#   uci set dhcp.@dnsmasq[0].noresolv='1'
+#   uci -q delete dhcp.@dnsmasq[0].server
+#   uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
+#   uci commit dhcp
+#   /etc/init.d/dnsmasq restart
+#
+# 验证：
+# - LAN 设备 nslookup baidu.com 192.168.2.1 返回 198.18.x.x 即 fake-ip 生效；
+# - mihomo 面板连接列表查看 sniffHost 与规则命中，确认 real-ip 域名能还原并命中域名规则；
+# - 保持防火墙软件/硬件流量卸载关闭。
