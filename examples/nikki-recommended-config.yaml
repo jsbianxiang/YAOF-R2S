@@ -91,9 +91,11 @@ dns:
   # 默认 DNS 走代理 DNS；节点域名解析与直连 DNS 走国内 DNS
   nameserver: &Anchor_Proxy_DNS
     - https://dns.google/dns-query
+    - https://dns.quad9.net/dns-query
     - https://dns.cloudflare.com/dns-query
   proxy-server-nameserver: &Anchor_Direct_DNS
     - https://dns.alidns.com/dns-query
+    - https://doh.360.cn/dns-query
     - https://doh.pub/dns-query
   direct-nameserver: *Anchor_Direct_DNS
   direct-nameserver-follow-policy: false
@@ -108,6 +110,9 @@ dns:
     "dns.google": *Anchor_Proxy_DNS
     "dns.cloudflare.com": *Anchor_Proxy_DNS
     "dns.quad9.net": *Anchor_Proxy_DNS
+    # STUN 等需要真实 IP 的域名：直连（注意必须带 rule-set: 前缀）
+    "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
+    "rule-set:trackerslist_domain": *Anchor_Direct_DNS
     "+.services.googleapis.cn": *Anchor_Proxy_DNS
     "+.xn--ngstr-lra8j.com": *Anchor_Proxy_DNS
     "rule-set:openai_domain": *Anchor_Proxy_DNS
@@ -135,7 +140,8 @@ dns:
 # - fake-ip 域名已带域名，不依赖嗅探；
 # - real-ip 域名与硬编码 IP 连接靠 parse-pure-ip 还原域名后匹配域名规则；
 # - skip-domain 尽量小：只放“real-ip 且只按 IP 规则处理/嗅探易误判”的域名，
-#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名。
+#   不要放 cn_domain / direct-domain / trackerslist_domain 等需要域名规则匹配的域名；
+#   skip-domain 只接受域名通配（如 +.example.com），不能写 RULE-SET,DOMAIN-SUFFIX 规则语法。
 sniffer:
   enable: true
   force-dns-mapping: true
@@ -193,18 +199,8 @@ rules:
   - RULE-SET,private_domain,直接连接
   - RULE-SET,private_ip,直接连接,no-resolve
 
-  # ==================== STUN / BT tracker ====================
-  # STUN 需要真实 IP，直连；BT tracker 默认直连，想屏蔽改为 REJECT
-  - RULE-SET,fakeip-filter_domain,直接连接
-  - RULE-SET,trackerslist_domain,直接连接
-  # - RULE-SET,trackerslist_domain,REJECT
-
-  # ==================== UDP 443 拦截 ====================
-  # 非中国域名且非中国 IP，拦截 QUIC / HTTP3（强制回退 TCP）
-  # 若希望国外 DNS 的 DoH3 也走代理，把下面的 DNS 服务规则移到本规则之前
-  - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip)))),REJECT
-
   # ==================== DNS 服务 ====================
+  # 放在 UDP 443 拦截之前，允许 DNS 的 DoH3 按域名规则处理
   # 国内 DNS 服务直连
   - DOMAIN-SUFFIX,gh-proxy.com,直接连接
   - DOMAIN,dns.18bit.cn,直接连接
@@ -215,6 +211,17 @@ rules:
   - DOMAIN,dns.google,默认代理
   - DOMAIN,dns.cloudflare.com,默认代理
   - DOMAIN,dns.quad9.net,默认代理
+
+  # ==================== STUN / BT tracker ====================
+  # STUN 需要真实 IP，直连；BT tracker 默认直连，想屏蔽改为 REJECT
+  # 放在 DNS 服务规则之后，避免把 DNS 服务域名一并直连
+  - RULE-SET,fakeip-filter_domain,直接连接
+  - RULE-SET,trackerslist_domain,直接连接
+  # - RULE-SET,trackerslist_domain,REJECT
+
+  # ==================== UDP 443 拦截 ====================
+  # 非中国域名且非中国 IP，拦截 QUIC / HTTP3（强制回退 TCP）
+  - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip)))),REJECT
 
   # ==================== Google 相关服务 ====================
   - DOMAIN-SUFFIX,services.googleapis.cn,默认代理
