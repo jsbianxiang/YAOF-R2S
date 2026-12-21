@@ -1,5 +1,6 @@
 #!/bin/sh
-# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址、配置 WAN6 DNS（光猫拨号 + R2S 二级路由）。
+# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址、配置 WAN6 DNS、关闭防火墙流量卸载
+# （光猫拨号 + R2S 二级路由 + Nikki 仅内核 TUN 透明代理）。
 # 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
 # 返回 0 后脚本被自动删除（只生效一次），失败返回非 0，脚本保留到下次开机重试。
 
@@ -135,10 +136,34 @@ configure_wan6_dns() {
 	echo "network.wan6 DNS set to $desired (peerdns=0)"
 }
 
+# 关闭防火墙软件/硬件流量卸载：Nikki TUN/透明代理依赖 netfilter/nftables，
+# 开启卸载会使流量绕过 TUN 导致分流异常或掉速；每次执行强制设为 0。
+configure_firewall_offload() {
+	local current_sw current_hw
+
+	if ! uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+		echo "firewall.@defaults[0] not found, skip"
+		return 0
+	fi
+
+	current_sw="$(uci -q get firewall.@defaults[0].flow_offloading)"
+	current_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
+	if [ "$current_sw" = "0" ] && [ "$current_hw" = "0" ]; then
+		echo "firewall flow offloading already disabled"
+		return 0
+	fi
+
+	uci set firewall.@defaults[0].flow_offloading='0' || return 1
+	uci set firewall.@defaults[0].flow_offloading_hw='0' || return 1
+	uci commit firewall || return 1
+	echo "firewall flow offloading disabled (flow_offloading=0, flow_offloading_hw=0)"
+}
+
 # ======================== 执行 ========================
 # 各项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
 rc=0
 configure_lan || rc=1
 configure_wan_static || rc=1
 configure_wan6_dns || rc=1
+configure_firewall_offload || rc=1
 exit $rc
