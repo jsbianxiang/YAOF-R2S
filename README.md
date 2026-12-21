@@ -128,6 +128,21 @@ uci commit dhcp
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 - TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
 
+#### 实验性配置（`experimental`）
+
+```yaml
+experimental:
+  quic-go-disable-gso: false
+  quic-go-disable-ecn: true
+  dialer-ip4p-convert: false
+```
+
+| 配置项 | 作用 | R2S 建议 |
+| --- | --- | --- |
+| `quic-go-disable-gso` | 关闭 quic-go 的 UDP GSO（通用分段卸载），规避 Linux 6.6 上 Hysteria2 / TUIC 等 QUIC 节点断流 | **保持 `false`**：开启后改由 CPU 逐包发送，R2S 四核 A53 在高速下 CPU 占用上升且可能略降速；仅当 `uname -r` 为 6.6 且 QUIC 节点断流时改 `true`，内核 6.12 / 5.15 不需要。与 Nikki 环境变量 `QUIC_GO_DISABLE_GSO` 等效 |
+| `quic-go-disable-ecn` | 关闭 QUIC 的 ECN（显式拥塞通知） | **保持 `true`**：家庭宽带路径对 ECN 支持参差不齐，ECN 收益有限、兼容性优先。与 Nikki 环境变量 `QUIC_GO_DISABLE_ECN` 等效（界面复选框可不勾，以 YAML 为准） |
+| `dialer-ip4p-convert` | 允许 dialer 把 IPv4 目标转换为 IP4P（IPv4-in-IPv6）地址拨号，用于 464XLAT 类纯 IPv6 接入 | **保持 `false`**：仅纯 IPv6 接入（无原生 IPv4 出站）时用于连接 IPv4 节点；本机 WAN 有 IPv4（CGNAT）+ IPv6 原生直通，无需转换 |
+
 #### 仅内核模式运行清单（Nikki 设置 + mihomo 配置）
 
 仅内核（`core_only=1`）时，Nikki 只作为 mihomo 的启动器和管理面板，不再生成 mixin、不配置防火墙/路由/DNS 劫持，也不改 dnsmasq；分流、DNS、TUN 行为全部由 mihomo 配置自身完成。
@@ -148,7 +163,7 @@ uci commit dhcp
 
 - **Nikki 其他设置建议**：仅核心开启；启动延迟 `0`（配合 `strict-route: false` 或勾选“跳过系统 IPv6 检查”；坚持 `strict-route: true` 且不勾该项时才需要 45–60 秒，且防不了光猫重拨）；检查配置文件开启（启动前 `-t` 校验）；快速重载默认关闭更稳；资源限制保持 `nofile=65536`，地址空间/堆等不要设太低；代理配置页在仅内核下无效，无需配置。
 - **mihomo 配置必须自包含**（对照 `examples/nikki-recommended-config.yaml`）：
-  - 顶层：`mixed-port: 7890`、`allow-lan: true`、`lan-allowed-ips`、`authentication` + `skip-auth-prefixes`、`external-controller: 0.0.0.0:9090`、`secret`、`external-ui: ui`、`ipv6: true`、`interface-name: eth0`、`geodata-loader: memconservative`、`etag-support: true`、`profile.store-selected/store-fake-ip`、`keep-alive-interval: 15` / `keep-alive-idle: 600` / `disable-keep-alive: false`、`experimental: quic-go-disable-gso: false, quic-go-disable-ecn: true`。
+  - 顶层：`mixed-port: 7890`、`allow-lan: true`、`lan-allowed-ips`、`authentication` + `skip-auth-prefixes`、`external-controller: 0.0.0.0:9090`、`secret`、`external-ui: ui`、`ipv6: true`、`interface-name: eth0`、`geodata-loader: memconservative`、`etag-support: true`、`profile.store-selected/store-fake-ip`、`keep-alive-interval: 15` / `keep-alive-idle: 600` / `disable-keep-alive: false`、`experimental: quic-go-disable-gso: false, quic-go-disable-ecn: true, dialer-ip4p-convert: false`（见上文实验性配置说明）。
   - DNS：`enable: true`、`listen: 0.0.0.0:1053`、`ipv6: true`、`enhanced-mode: fake-ip`、`fake-ip-range: 198.18.0.0/15`、`fake-ip-range6: 2001:2::/48`、`fake-ip-filter-mode: rule`；`fake-ip-filter` 与 `nameserver-policy`（键写 `rule-set:xxx`）按模板配置，`respect-rules: true`。
   - TUN：`enable: true`、`stack: mips`、`auto-route: true`、`auto-redirect: true`、`auto-detect-interface: true`、`dns-mode: hijack`、`dns-hijack: [any:53, tcp://any:53]`、`device: utun0`、`mtu: 9000`、`strict-route: false`、`gso: true`、`inet6-address: [fdfe:dcba:9876::1/126]`、`route-exclude-address`（私网/ULA/链路本地）、`route-exclude-address-set: [cn_ip]`（需 `rule-providers` 中 `behavior: ipcidr` 的 `cn_ip`，且不能配 `routing-mark`）；`sniffer` 默认 `enable: false`。
   - `proxy-providers`、`proxy-groups`、`rule-providers`、`rules` 全部自带（最后 `MATCH,<策略组>`），规则集名和策略组名与 YAML 内一致。
