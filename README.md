@@ -32,6 +32,19 @@ YAOF-nanopi-r2s-<版本>-<日期>-ext4-sysupgrade.img.gz
 YAOF-nanopi-r2s-<版本>-<日期>-squashfs-sysupgrade.img.gz
 ```
 
+### 上游比对
+
+- 工作流 `Compare-Upstream.yml`（手动运行或每周一北京时间 09:00 自动运行）会克隆 `QiuSimons/YAOF` 的 `25.12` 分支，与本仓库比对：
+  - 上游最近提交；
+  - `profiles/packages.common` / `packages.rockchip` 中上游新增、本地已排除、本地自定义的包，列出建议评估合入的包；
+  - 文件差异概览（哪些文件与上游不同、哪些仅上游存在）。
+- 报告输出在 Actions 运行摘要（Summary）和 Artifact `upstream-compare-report` 中；本地也可运行：
+```sh
+git clone --depth 50 --branch 25.12 https://github.com/QiuSimons/YAOF.git /tmp/upstream
+python3 scripts/compare-upstream.py /tmp/upstream 20 "QiuSimons/YAOF@25.12"
+```
+- 该工作流只读比对，不会触发固件构建。
+
 ### 本地构建（Linux / WSL）
 
 ```sh

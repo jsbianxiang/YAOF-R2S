@@ -1,0 +1,53 @@
+name: Compare-Upstream
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "上游分支或标签（QiuSimons/YAOF）"
+        required: false
+        type: string
+        default: "25.12"
+      max_commits:
+        description: "显示上游最近提交数量"
+        required: false
+        type: string
+        default: "20"
+  schedule:
+    # 每周一 09:00（北京时间）自动比对
+    - cron: 0 1 * * 1
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare with upstream
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v6
+
+      - name: Clone Upstream
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || '25.12' }}
+        shell: bash
+        run: |
+          git clone --quiet --depth 50 --branch "$UPSTREAM_REF" https://github.com/QiuSimons/YAOF.git /tmp/upstream
+
+      - name: Generate Comparison Report
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || '25.12' }}
+          MAX_COMMITS: ${{ inputs.max_commits || '20' }}
+        shell: bash
+        run: |
+          python3 scripts/compare-upstream.py /tmp/upstream "$MAX_COMMITS" "QiuSimons/YAOF@$UPSTREAM_REF" > upstream-report.md
+          cat upstream-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Report
+        uses: actions/upload-artifact@v6
+        with:
+          name: upstream-compare-report
+          path: upstream-report.md
+          retention-days: 7
