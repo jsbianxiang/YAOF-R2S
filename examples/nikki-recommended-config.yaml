@@ -310,6 +310,10 @@ experimental:
 tun:
   enable: true
   stack: mips
+  # 可选：cubic（默认）/ reno / bbr / bbr3；仅 stack: mips 生效，管的是 mihomo 用户态
+  # 协议栈与 LAN 客户端之间的连接（本地回程），不是内核 TCP 拥塞控制，与 SQM 无关。
+  # R2S 家庭 LAN 保持默认 cubic 即可；Wi-Fi 回程/丢包明显时可试 bbr。
+  # congestion-controller: bbr
   auto-route: true
   auto-redirect: true
   auto-detect-interface: true
