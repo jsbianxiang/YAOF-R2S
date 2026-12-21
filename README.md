@@ -40,6 +40,32 @@ uci commit dhcp
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 - TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
 
+#### 仅内核模式运行清单（Nikki 设置 + mihomo 配置）
+
+仅内核（`core_only=1`）时，Nikki 只作为 mihomo 的启动器和管理面板，不再生成 mixin、不配置防火墙/路由/DNS 劫持，也不改 dnsmasq；分流、DNS、TUN 行为全部由 mihomo 配置自身完成。
+
+- **Nikki 仍负责**：拉起 `/usr/libexec/mihomo -d /etc/nikki/run`（日志 `/var/log/nikki/core.log`）；把所选配置文件/订阅复制为 `/etc/nikki/run/config.yaml`（每次启动覆盖，改配置请改 `/etc/nikki/profiles/` 下的源文件或订阅）；`test_profile=1` 时用同一套环境变量执行 `mihomo -t` 校验；`start_delay` 开机延迟、定时重启/清日志、procd rlimit 与 respawn；`fast_reload=1` 时“保存并应用”用 HUP 重载。
+- **Nikki 不再负责**：LuCI“混入配置”和“代理配置”页全部不生效（`ipv4_proxy/ipv6_proxy/lan_proxy/router_proxy`、DNS 劫持、访问控制、保留 IP、绕过中国大陆 IP、TUN 等待超时等均为插件透明代理模式功能）；不会把 `tun.auto-route` / `auto-redirect` / `auto-detect-interface` 强制改 `false`；不配置 nftables/路由/DNS 劫持，也不改 dnsmasq（需按上文手动把 dnsmasq 转发到 `127.0.0.1#1053`，并关闭 OpenWrt 防火墙“DNS 重定向”）。
+- **环境变量**：`nikki.init` 通过 `procd_append_param env` 传给核心，不受 `core_only` 限制，修改后重启 Nikki 生效：
+
+| 环境变量（Nikki 界面项） | 作用 | 仅内核 + R2S 建议 |
+| --- | --- | --- |
+| `GOMAXPROCS` | Go 运行时并行线程数，默认 CPU 核数（R2S 4 核） | 留空 |
+| `GOMEMLIMIT` | Go 软内存上限（如 `512MiB`），接近时更积极 GC，非硬限制 | 留空；内存吃紧再试 `512MiB` 或 `300MiB` 并观察 CPU |
+| `SAFE_PATHS`（安全路径） | 允许配置引用 `/etc/nikki/run` 之外的文件目录（`:` 分隔） | 留空；引用外部规则/UI 文件时再加目录 |
+| `DISABLE_LOOPBACK_DETECTOR`（禁用回环检测） | 关闭“出站本地地址:端口 = 新入站源地址:端口”的回环拒绝 | 不勾；仅日志出现 `reject loopback connection` 且部分服务误判（如 B 站直播 UDP）时再开 |
+| `QUIC_GO_DISABLE_GSO`（禁用 quic-go 通用分段卸载） | 关闭 quic-go UDP GSO，规避 Linux 6.6 上 Hysteria2 等断流 | 默认不勾；`uname -r` 为 6.6 且 QUIC 节点断流时勾（可能略减速） |
+| `QUIC_GO_DISABLE_ECN`（禁用 quic-go 显式拥塞通知） | 关闭 QUIC ECN，规避部分线路 ECN 处理异常 | 可不勾；模板已设 `experimental.quic-go-disable-ecn: true` 等效 |
+| `SKIP_SYSTEM_IPV6_CHECK`（跳过系统 IPv6 检查） | 跳过启动时全局 IPv6 检查，始终保留 `inet6-address` 与 `fake-ip-range6` | **勾选**，避免 Nikki 早于 WAN6 启动导致 TUN 退化为仅 IPv4 |
+
+- **Nikki 其他设置建议**：仅核心开启；启动延迟 `0`（配合 `strict-route: false` 或勾选“跳过系统 IPv6 检查”；坚持 `strict-route: true` 且不勾该项时才需要 45–60 秒，且防不了光猫重拨）；检查配置文件开启（启动前 `-t` 校验）；快速重载默认关闭更稳；资源限制保持 `nofile=65536`，地址空间/堆等不要设太低；代理配置页在仅内核下无效，无需配置。
+- **mihomo 配置必须自包含**（对照 `examples/nikki-recommended-config.yaml`）：
+  - 顶层：`mixed-port: 7890`、`allow-lan: true`、`lan-allowed-ips`、`authentication` + `skip-auth-prefixes`、`external-controller: 0.0.0.0:9090`、`secret`、`external-ui: ui`、`ipv6: true`、`interface-name: eth0`、`geodata-loader: memconservative`、`etag-support: true`、`profile.store-selected/store-fake-ip`、`keep-alive-interval: 15` / `keep-alive-idle: 600` / `disable-keep-alive: false`、`experimental: quic-go-disable-gso: false, quic-go-disable-ecn: true`。
+  - DNS：`enable: true`、`listen: 0.0.0.0:1053`、`ipv6: true`、`enhanced-mode: fake-ip`、`fake-ip-range: 198.18.0.0/15`、`fake-ip-range6: 2001:2::/48`、`fake-ip-filter-mode: rule`；`fake-ip-filter` 与 `nameserver-policy`（键写 `rule-set:xxx`）按模板配置，`respect-rules: true`。
+  - TUN：`enable: true`、`stack: mips`、`auto-route: true`、`auto-redirect: true`、`auto-detect-interface: true`、`dns-mode: hijack`、`dns-hijack: [any:53, tcp://any:53]`、`device: utun0`、`mtu: 9000`、`strict-route: false`、`gso: true`、`inet6-address: [fdfe:dcba:9876::1/126]`、`route-exclude-address`（私网/ULA/链路本地）、`route-exclude-address-set: [cn_ip]`（需 `rule-providers` 中 `behavior: ipcidr` 的 `cn_ip`，且不能配 `routing-mark`）；`sniffer` 默认 `enable: false`。
+  - `proxy-providers`、`proxy-groups`、`rule-providers`、`rules` 全部自带（最后 `MATCH,<策略组>`），规则集名和策略组名与 YAML 内一致。
+- **系统侧与验证**：保持防火墙软件/硬件流量卸载关闭；`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 说明 fake-ip 生效；`ip -6 addr show dev utun0` 应能看到 `fdfe:` 地址（未启用 IPv6 时检查 `SKIP_SYSTEM_IPV6_CHECK` 与 WAN6 前缀）。
+
 ### 构建流程
 
 - 仅保留单个 R2S 构建工作流 `R2S-OpenWrt.yml`（已合并原矩阵工作流），移除 X86 / R2C / R3S / R4S 及缓存清理工作流。
