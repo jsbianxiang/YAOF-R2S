@@ -55,10 +55,14 @@ sniffer:
       ports: [443, 8443]
     QUIC:
       ports: [443, 8443]
-  # 强制嗅探并按域名匹配的站点（适合 real-ip 但仍需域名规则的情况）
+  # 强制嗅探的域名：只匹配嗅探前已带域名的连接（如 fake-ip 域名）；
+  # 纯 IP 的 real-ip 连接由 parse-pure-ip 控制，不靠这里
   force-domain:
     - +.v2ex.com
-  # 跳过嗅探的域名；需写有效域名通配（不要写带空格的名称）
+  # 跳过嗅探结果的域名：嗅探解析出域名后若命中此处，会丢弃嗅探结果（不写 SniffHost、不覆盖目标），
+  # 连接退回按纯 IP 规则匹配。适合“real-ip 且只按 IP/直连处理”或 SNI 异常易误判的域名；
+  # 不要无脑把 fake-ip-filter 的 real-ip 域名全抄过来，否则这些域名会失去域名规则匹配、无法精准分流。
+  # 注意：该判断发生在解析之后，解析开销仍在；想真正省 CPU 用 skip-src/dst-address 或关 parse-pure-ip。
   skip-domain:
     - +.mijia.cloud
   # 可按需排除指定客户端/目标地址的嗅探：

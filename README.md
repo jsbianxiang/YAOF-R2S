@@ -34,6 +34,7 @@ uci commit dhcp
 - IPv6 fake-ip 使用 `fake-ip-range6: 2001:2::/48`（公网基准测试段），不要用 ULA（如 `fdfe:dcba:9876::/64`），否则浏览器会把 fake-ip 当作局域网地址并触发“访问本地网络”权限提示。
 - `tun.route-exclude-address-set: [cn_ip]` 可让 `cn_ip` 规则集内的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数；它引用的是 `rule-providers` 中的规则集名（`behavior: ipcidr`），不是手动创建的 nft set，且需 `auto-route` + `auto-redirect` + nftables，不能同时配置 `routing-mark`。可直接使用 `MetaCubeX/meta-rules-dat` 的 `geo/geoip/cn.mrs`（`format: mrs`，同时包含国内 IPv4 与 IPv6 CIDR，单个规则集即可覆盖双栈）；GitHub 直连失败时给规则集配置 `proxy` 或改用 `gh-proxy` 镜像地址。
 - 示例中包含 `sniffer` 参考配置（**精准分流优先**）：`force-dns-mapping: true`、`parse-pure-ip: true`、`override-destination: true`，让 real-ip 域名与硬编码 IP 的连接也能按域名精准匹配规则、由代理端按域名远端解析；`skip-domain` 使用有效域名通配（如 `+.mijia.cloud`）。若更看重 R2S 省资源，可把前两项改回 `false`；个别 CDN 站点因重解析异常时，可在 `sniff.TLS` / `sniff.QUIC` 下单独设 `override-destination: false`。
+- `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 
 ### 构建流程
 
