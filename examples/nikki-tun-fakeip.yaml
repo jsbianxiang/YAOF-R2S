@@ -63,6 +63,11 @@ tun:
     - 172.16.0.0/12
     - fc00::/7
     - fe80::/10
+  # 规则集 cn_ip 中的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数与 CPU 占用；
+  # 引用的是 rule-providers 中的规则集名（需已定义 cn_ip，behavior 为 ipcidr），
+  # 依赖 auto-route + auto-redirect + nftables，且不要同时设置 routing-mark。
+  route-exclude-address-set:
+    - cn_ip
 
 # 规则：请保留/替换为你现有的 rules，最后一条通常为 MATCH,<代理组名>。示例：
 # rules:
@@ -78,5 +83,6 @@ tun:
 #   /etc/init.d/dnsmasq restart
 #
 # 验证：在 LAN 设备上执行 nslookup baidu.com 192.168.2.1，返回 198.18.x.x 即 fake-ip 生效。
-# 另请保持防火墙“软件/硬件流量卸载”关闭；本配置未使用 route-exclude-address-set，
-# 如自行添加 cn_ip 等 set，请先确认 nftables 中存在对应集合。
+# 另请保持防火墙“软件/硬件流量卸载”关闭；route-exclude-address-set 引用 rule-providers
+# 中的规则集名（如 cn_ip），不是需要手动创建的 nft set；若使用 IPv6 且规则集不含 IPv6 CIDR，
+# 可再加 cn_ip6（如存在），否则 IPv6 的国内流量仍会进入 TUN。
