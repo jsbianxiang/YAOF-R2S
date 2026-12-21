@@ -335,15 +335,18 @@ tun:
     - fc00::/7
     - fe80::/10
 
-# ══ 嗅探功能（fake-ip 模式下推荐保守配置）══
-# 实测：fake-ip 模式下保守配置更稳、更省 CPU；多数域名走 fake-ip 已带域名，不依赖嗅探。
-# 仅当需要还原 real-ip 域名/硬编码 IP 连接的域名时，再改为精准优先：
-#   force-dns-mapping: true / parse-pure-ip: true / override-destination: true
-# skip-domain 只接受域名通配（不能写 RULE-SET,DOMAIN 规则语法），且尽量小。
+# ══ 嗅探功能（fake-ip 模式下推荐折衷配置）══
+# - fake-ip 域名已带域名，不依赖嗅探；
+# - parse-pure-ip: true：对纯 IP 连接（real-ip 域名/硬编码 IP）嗅探还原域名，
+#   写入 SniffHost 供规则匹配（RuleHost 优先取 SniffHost），提升域名规则精度；
+# - override-destination: false：不把目标替换为嗅探出的域名、不重新解析，保留原目标 IP，
+#   避免 CDN 重解析/代理端远端解析变化造成的掉速；仅 HTTP 单独开启 override；
+# - force-dns-mapping 在 fake-ip 模式下保持 false；skip-domain 只接受域名通配。
+# 若 R2S CPU 偏高或仍有异常，可把 parse-pure-ip 改回 false（最保守）。
 sniffer:
   enable: true
   force-dns-mapping: false
-  parse-pure-ip: false
+  parse-pure-ip: true
   override-destination: false
   sniff:
     HTTP:
