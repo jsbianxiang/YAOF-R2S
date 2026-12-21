@@ -84,5 +84,15 @@ tun:
 #
 # 验证：在 LAN 设备上执行 nslookup baidu.com 192.168.2.1，返回 198.18.x.x 即 fake-ip 生效。
 # 另请保持防火墙“软件/硬件流量卸载”关闭；route-exclude-address-set 引用 rule-providers
-# 中的规则集名（如 cn_ip），不是需要手动创建的 nft set；若使用 IPv6 且规则集不含 IPv6 CIDR，
-# 可再加 cn_ip6（如存在），否则 IPv6 的国内流量仍会进入 TUN。
+# 中的规则集名（如 cn_ip），不是需要手动创建的 nft set。
+#
+# cn_ip 规则集示例（MetaCubeX/meta-rules-dat 的 geoip/cn.mrs，同时包含国内 IPv4 与 IPv6 CIDR）：
+# rule-providers:
+#   cn_ip:
+#     type: http
+#     behavior: ipcidr
+#     format: mrs
+#     url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
+#     path: ./ruleset/cn_ip.mrs
+#     interval: 86400
+#     # proxy: DIRECT   # GitHub 直连失败时改为代理组名，或改用 gh-proxy 镜像地址
