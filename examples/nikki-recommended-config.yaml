@@ -459,7 +459,7 @@ dns:
     "dns.google": *Anchor_Proxy_DNS
     "dns.cloudflare.com": *Anchor_Proxy_DNS
     "dns.quad9.net": *Anchor_Proxy_DNS
-    # STUN 等需要真实 IP 的域名：直连（必须带 rule-set: 前缀）
+    # STUN 等需要真实 IP 的域名：走直连 DNS 确保返回真实 IP（必须带 rule-set: 前缀）
     "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
     "rule-set:trackerslist_domain": *Anchor_Direct_DNS
     "+.services.googleapis.cn": *Anchor_Proxy_DNS
@@ -840,10 +840,10 @@ rules:
   - DOMAIN,dns.quad9.net,默认代理
 
   # ==================== STUN / BT tracker ====================
-  # STUN 需要真实 IP，直连；BT tracker 默认直连，想屏蔽改为 REJECT
-  # 放在 DNS 服务规则之后，避免把 DNS 服务域名一并直连
-  - RULE-SET,fakeip-filter_domain,直接连接
-  - RULE-SET,trackerslist_domain,直接连接
+  # 按 DustinWin 建议，fakeip-filter_domain / trackerslist_domain 只放在 dns.fake-ip-filter 中
+  # 强制返回真实 IP，不在 rules 中引用；如确需强制直连/屏蔽，再取消下面注释：
+  # - RULE-SET,fakeip-filter_domain,直接连接
+  # - RULE-SET,trackerslist_domain,直接连接
   # - RULE-SET,trackerslist_domain,REJECT
 
   # ==================== UDP 443 拦截 ====================
