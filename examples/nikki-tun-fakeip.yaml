@@ -37,12 +37,16 @@ dns:
 # 域名嗅探：对 fake-ip 域名是兜底，对 fake-ip-filter 中设为 real-ip 的域名
 # （如 cn_domain / private_domain）可从 TLS SNI / HTTP Host / QUIC SNI 还原域名，供规则匹配。
 sniffer:
+  # 官方示例中为 false 只是默认关闭；需要嗅探时设为 true
   enable: true
-  # fake-ip 已有映射；保持 false，避免强制 DNS 映射误判共享 IP / CDN
+  # 对 redir-host 类型识别的流量强制嗅探（官方默认 true）；fake-ip 模式下基本无关，
+  # 保持 false 避免对已有映射的连接做多余嗅探
   force-dns-mapping: false
-  # 不嗅探没有 DNS 映射的纯 IP 连接，降低 R2S 开销；需要时再改 true
+  # 对所有未获取到域名的流量强制嗅探（官方默认 true）；R2S 上保持 false 省 CPU，
+  # 若需要嗅探硬编码 IP 的连接再改 true
   parse-pure-ip: false
-  # 嗅探到的域名只用于规则匹配，不覆盖实际连接目标；改 true 则按域名远端解析
+  # 是否用嗅探结果作为实际访问目标（官方默认 true）；
+  # 全局 false + HTTP true 是保守组合：只匹配规则，不重解析目标 IP
   override-destination: false
   sniff:
     HTTP:
