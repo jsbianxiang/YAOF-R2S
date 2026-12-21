@@ -1,8 +1,74 @@
+<div align="center">
+
 # YAOF-R2S
 
-基于 [QiuSimons/YAOF](https://github.com/QiuSimons/YAOF) 的个人定制版，**仅面向 NanoPi R2S**（`rockchip/armv8`，`friendlyarm_nanopi-r2s`），独立仓库、独立历史，用于精简维护自己的固件定制。
+**NanoPi R2S · OpenWrt 25.12 · Nikki（mihomo Meta）· TUN + fake-ip · 双栈 IPv6**
+
+基于 [QiuSimons/YAOF](https://github.com/QiuSimons/YAOF) 的个人精简定制固件，**仅面向 NanoPi R2S**（`rockchip/armv8`，`friendlyarm_nanopi-r2s`），独立仓库、独立历史，用于精简维护自己的固件定制。
 
 固件由 OpenWrt 官方 ImageBuilder 与 [QiuSimons/OpenWrt-Add](https://github.com/QiuSimons/OpenWrt-Add) 预编译 APK 签名源组装。
+
+<p>
+  <a href="https://github.com/jsbianxiang/YAOF-R2S/actions/workflows/R2S-OpenWrt.yml"><img src="https://img.shields.io/github/actions/workflow/status/jsbianxiang/YAOF-R2S/R2S-OpenWrt.yml?branch=main&style=for-the-badge&label=R2S%20Build&logo=githubactions&logoColor=white" alt="R2S Build"></a>
+  <a href="https://github.com/jsbianxiang/YAOF-R2S/releases"><img src="https://img.shields.io/github/v/release/jsbianxiang/YAOF-R2S?style=for-the-badge&label=Release&logo=github&logoColor=white" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge" alt="License GPL-3.0"></a>
+  <a href="https://github.com/jsbianxiang/YAOF-R2S/commits/main"><img src="https://img.shields.io/github/last-commit/jsbianxiang/YAOF-R2S?style=for-the-badge&logo=git&logoColor=white" alt="Last Commit"></a>
+</p>
+<p>
+  <img src="https://img.shields.io/badge/Device-NanoPi%20R2S-ff6f00?style=for-the-badge" alt="NanoPi R2S">
+  <img src="https://img.shields.io/badge/OpenWrt-25.12-00b5e2?style=for-the-badge&logo=openwrt&logoColor=white" alt="OpenWrt 25.12">
+  <img src="https://img.shields.io/badge/Core-mihomo%20Meta-6f42c1?style=for-the-badge&logo=go&logoColor=white" alt="mihomo Meta">
+  <img src="https://img.shields.io/badge/Mode-TUN%20%2B%20fake--ip-00a88f?style=for-the-badge" alt="TUN + fake-ip">
+</p>
+
+</div>
+
+---
+
+## 核心特性
+
+| 维度 | 配置 |
+| --- | --- |
+| **目标设备** | NanoPi R2S（`rockchip/armv8`，`friendlyarm_nanopi-r2s`） |
+| **系统基线** | OpenWrt 25.12 · 官方 ImageBuilder · APK 签名源 |
+| **代理栈** | Nikki 仅内核 + mihomo Meta · TUN（`stack: mips`）+ fake-ip 双栈 |
+| **网络基线** | LAN `192.168.2.1/24` · WAN 静态 `192.168.1.2/24` · WAN6 原生 IPv6 直通 |
+| **关键约束** | 关闭防火墙流量卸载 · `strict-route: false` · 跳过系统 IPv6 检查 |
+| **配置模板** | [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml) · [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml) |
+
+## 网络拓扑
+
+```mermaid
+flowchart LR
+    MODEM["光猫<br/>PPPoE 拨号 · IPv6-PD"]
+    LAN["LAN 客户端<br/>192.168.2.0/24 · RA / DHCPv6"]
+
+    subgraph R2S["NanoPi R2S · OpenWrt 25.12"]
+        DNS["dnsmasq :53<br/>forward → 127.0.0.1#1053"]
+        MH["mihomo Meta（仅内核）<br/>DNS :1053 · fake-ip 双栈"]
+        TUN["TUN utun0<br/>auto-route + auto-redirect"]
+        RULES["rules / rule-providers<br/>cn_ip 绕过 · 业务分流"]
+        DNS --> MH --> TUN --> RULES
+    end
+
+    PROXY["代理节点<br/>proxy-providers"]
+    NET["Internet"]
+
+    LAN -->|"DNS :53"| DNS
+    LAN <-->|"IPv4 / IPv6"| TUN
+    MODEM <-->|"WAN eth0 · 192.168.1.2/24<br/>WAN6 · DHCPv6 / RA"| R2S
+    RULES -->|"DIRECT"| MODEM
+    RULES -->|"PROXY"| PROXY --> NET
+    RULES --> NET
+```
+
+### 默认网络
+
+| 接口 | 配置 |
+| --- | --- |
+| LAN | `192.168.2.1/24`（管理地址 `http://192.168.2.1`） |
+| WAN | 静态 `192.168.1.2/24`，网关 `192.168.1.1`（光猫），DNS `223.5.5.5 223.6.6.6` |
+| WAN6 | DNS `2400:3200::1 2400:3200:baba::1`（`peerdns=0`，保留原生 IPv6 直通） |
 
 ## 与上游的差异
 
@@ -21,10 +87,14 @@
 
 ### Nikki 仅内核 + TUN + fake-ip 参考配置
 
-- 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)（位于 `examples/`，**不会打包进固件，也不会自动启用**）。
+> [!IMPORTANT]
+> 模板中的 `proxy-providers` 订阅链接为占位符，`authentication`、`secret`、`external-controller` 为弱口令，使用前务必替换；`examples/` 下的文件**不会打包进固件，也不会自动启用**。
+
+- 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)。
 - 完整配置模板见 [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml)：基于实际配置脱敏整理，包含锚点、订阅 provider、核心配置、TUN、折衷 sniffer、DNS（fake-ip-filter + nameserver-policy）、proxy-groups、rules（DNS 服务、QUIC 拦截、业务分流、IP 规则与兜底）及 rule-providers；使用前替换 `proxy-providers` 的订阅链接占位与弱口令即可。按 DustinWin 建议，`fakeip-filter_domain` / `trackerslist_domain` 只放在 `dns.fake-ip-filter` 中强制返回真实 IP，并配 `nameserver-policy` 走直连 DNS，不在 `rules` 中引用（模板中保留了注释可选规则）。
 - 也可以只把其中的 `dns` / `sniffer` / `tun` / `rules` 段合并进现有 mihomo `config.yaml`，保留原有的 `proxies`、`proxy-groups`、`rule-providers`。
 - Nikki 仅内核模式不会改动 dnsmasq，需手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
+
 ```sh
 uci set dhcp.@dnsmasq[0].noresolv='1'
 uci -q delete dhcp.@dnsmasq[0].server
@@ -32,7 +102,9 @@ uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
 uci commit dhcp
 /etc/init.d/dnsmasq restart
 ```
+
 - dnsmasq「限制」页（新版 DNS 页面的“限制”标签）建议：最大 EDNS0 数据包大小 `1232`、最大并发查询数 `150`、DNS 查询缓存大小 `1000`–`2000`、最小缓存 TTL `0`、最大缓存 TTL `3600`；单实例转发 mihomo 不需要“添加服务器实例”。其中**最小缓存 TTL 不要用 60**：mihomo fake-ip 的 A/AAAA 记录 TTL 仅 1 秒，dnsmasq 强制延长到 60 秒会把 fake-ip 及短 TTL 记录缓存过久，mihomo 重启/切换配置时可能留下失效 fake-ip 缓存；mihomo 自身已有 DNS 缓存，dnsmasq 只需透传 TTL。对应 UCI：
+
 ```sh
 uci set dhcp.@dnsmasq[0].ednspacket_max='1232'
 uci set dhcp.@dnsmasq[0].dnsforwardmax='150'
@@ -42,10 +114,16 @@ uci set dhcp.@dnsmasq[0].max_cache_ttl='3600'
 uci commit dhcp
 /etc/init.d/dnsmasq restart
 ```
-- 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
+
+> [!TIP]
+> 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
+
 - IPv6 fake-ip 使用 `fake-ip-range6: 2001:2::/48`（公网基准测试段），不要用 ULA（如 `fdfe:dcba:9876::/64`），否则浏览器会把 fake-ip 当作局域网地址并触发“访问本地网络”权限提示。
 - `tun.route-exclude-address-set: [cn_ip]` 可让 `cn_ip` 规则集内的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数；它引用的是 `rule-providers` 中的规则集名（`behavior: ipcidr`），不是手动创建的 nft set，且需 `auto-route` + `auto-redirect` + nftables，不能同时配置 `routing-mark`。可直接使用 `MetaCubeX/meta-rules-dat` 的 `geo/geoip/cn.mrs`（`format: mrs`，同时包含国内 IPv4 与 IPv6 CIDR，单个规则集即可覆盖双栈）；GitHub 直连失败时给规则集配置 `proxy` 或改用 `gh-proxy` 镜像地址。
-- `tun.strict-route` 在路由器 + LAN 场景建议保持 `false`：Linux 下 mihomo 的 `strict-route` 只对 TUN 未配置的地址族下发不可达/reject 规则。mihomo 启动时 `verifyIP6()` 若发现系统没有全局 IPv6 地址（常见于 Nikki 早于 WAN6 获取前缀启动），会清空 `inet6-address` 让 TUN 仅启用 IPv4；此时 `strict-route: true` 会在 nftables 的 `output` / `prerouting` 链 reject 所有 IPv6（DHCPv6-PD、RA、LAN 转发均被拦截），表现为 LAN 无法获取 IPv6 前缀/地址。关闭 `strict-route` 即可；若必须开启，需保证 Nikki 在 WAN6 拿到全局 IPv6 后再启动，或给 Nikki 核心设置环境变量 `SKIP_SYSTEM_IPV6_CHECK=1` 让 TUN 始终配置 `inet6-address`（Nikki 界面「环境变量」里的「跳过系统 IPv6 检查」复选框，对应 UCI `nikki.procd.env_skip_system_ipv6_check='1'`，由 Nikki 以 `SKIP_SYSTEM_IPV6_CHECK` 环境变量传给核心；它不是 mihomo 配置项，YAML 中无需也无法配置，不受启动时序影响；也可用 `uci set nikki.config.start_delay='60'` 在开机时延迟启动，仅开机生效且需大于 WAN6 就绪耗时，不如前两者可靠）。
+
+> [!WARNING]
+> `tun.strict-route` 在路由器 + LAN 场景建议保持 `false`：Linux 下 mihomo 的 `strict-route` 只对 TUN 未配置的地址族下发不可达/reject 规则。mihomo 启动时 `verifyIP6()` 若发现系统没有全局 IPv6 地址（常见于 Nikki 早于 WAN6 获取前缀启动），会清空 `inet6-address` 让 TUN 仅启用 IPv4；此时 `strict-route: true` 会在 nftables 的 `output` / `prerouting` 链 reject 所有 IPv6（DHCPv6-PD、RA、LAN 转发均被拦截），表现为 LAN 无法获取 IPv6 前缀/地址。关闭 `strict-route` 即可；若必须开启，需保证 Nikki 在 WAN6 拿到全局 IPv6 后再启动，或给 Nikki 核心设置环境变量 `SKIP_SYSTEM_IPV6_CHECK=1` 让 TUN 始终配置 `inet6-address`（Nikki 界面「环境变量」里的「跳过系统 IPv6 检查」复选框，对应 UCI `nikki.procd.env_skip_system_ipv6_check='1'`，由 Nikki 以 `SKIP_SYSTEM_IPV6_CHECK` 环境变量传给核心；它不是 mihomo 配置项，YAML 中无需也无法配置，不受启动时序影响；也可用 `uci set nikki.config.start_delay='60'` 在开机时延迟启动，仅开机生效且需大于 WAN6 就绪耗时，不如前两者可靠）。
+
 - 示例中包含 `sniffer` 参考配置（**fake-ip 模式下可选，模板默认 `enable: false` 省 CPU**）：fake-ip 域名自带域名映射，无需嗅探；关闭后 fake-ip-filter 中 real-ip 的域名（如 `cn_domain`、`direct-domain`）只能按 IP/GEOIP 规则匹配。如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，把 `enable` 改为 `true` 并采用折衷参数：`force-dns-mapping: false`、`parse-pure-ip: true`、`override-destination: false`，仅 `sniff.HTTP.override-destination: true`。这样纯 IP 连接可写入 `SniffHost` 参与规则匹配，但不替换目标/重新解析，避免掉速。`skip-domain` 只接受域名通配（如 `+.mijia.cloud`），不能写规则语法；若需代理端按域名远端解析，再考虑全局 `override-destination: true`。
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 - TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
@@ -87,7 +165,7 @@ uci commit dhcp
 
 Actions 页面手动运行 **R2S-OpenWrt**，可填 `version`（如 `25.12`、`25.12.7` 或 `latest`）。产物发布到本仓库 Releases，文件名形如：
 
-```
+```text
 YAOF-nanopi-r2s-<版本>-<日期>-ext4-sysupgrade.img.gz
 YAOF-nanopi-r2s-<版本>-<日期>-squashfs-sysupgrade.img.gz
 ```
@@ -99,10 +177,12 @@ YAOF-nanopi-r2s-<版本>-<日期>-squashfs-sysupgrade.img.gz
   - `profiles/packages.common` / `packages.rockchip` 中上游新增、本地已排除、本地自定义的包，列出建议评估合入的包；
   - 文件差异概览（哪些文件与上游不同、哪些仅上游存在）。
 - 报告输出在 Actions 运行摘要（Summary）和 Artifact `upstream-compare-report` 中；本地也可运行：
+
 ```sh
 git clone --depth 50 --branch 25.12 https://github.com/QiuSimons/YAOF.git /tmp/upstream
 python3 scripts/compare-upstream.py /tmp/upstream 20 "QiuSimons/YAOF@25.12"
 ```
+
 - 该工作流只读比对，不会触发固件构建。
 
 ### 本地构建（Linux / WSL）
@@ -116,12 +196,6 @@ python3 scripts/compare-upstream.py /tmp/upstream 20 "QiuSimons/YAOF@25.12"
 ## 下载
 
 - [Releases](https://github.com/jsbianxiang/YAOF-R2S/releases)
-
-## 默认网络
-
-- LAN：`192.168.2.1/24`（管理地址 `http://192.168.2.1`）
-- WAN：静态 `192.168.1.2/24`，网关 `192.168.1.1`（光猫），DNS `223.5.5.5 223.6.6.6`
-- WAN6：DNS `2400:3200::1 2400:3200:baba::1`（`peerdns=0`，保留原生 IPv6 直通）
 
 ## 许可
 
