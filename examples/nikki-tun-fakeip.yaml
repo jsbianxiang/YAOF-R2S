@@ -90,7 +90,14 @@ tun:
     - tcp://any:53
   device: utun0
   mtu: 9000
-  strict-route: true
+  # 路由器 + LAN 场景保持 false：Linux 下 strict-route 只对 TUN 未配置的地址族下发
+  # unreachable/reject 规则。mihomo 启动时若系统尚无全局 IPv6 地址（如 Nikki 早于
+  # WAN6 获取前缀启动，verifyIP6() 失败），会清空 inet6-address 使 TUN 仅 IPv4，
+  # 此时 strict-route 会在 nftables 的 output/prerouting 链 reject 所有 IPv6
+  # （DHCPv6-PD、RA、LAN 转发都被拦），导致 LAN 无法获取 IPv6 前缀/地址。
+  # 若坚持开启，需保证 Nikki 在 WAN6 拿到全局 IPv6 后再启动，或为 Nikki 核心设置
+  # 环境变量 SKIP_SYSTEM_IPV6_CHECK=1 让 TUN 始终配置 inet6-address。
+  strict-route: false
   gso: true
   gso-max-size: 65536
   # 需要顶层 ipv6: true 且 dns.ipv6: true 才会生效
