@@ -33,6 +33,7 @@ uci commit dhcp
 - 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
 - IPv6 fake-ip 使用 `fake-ip-range6: 2001:2::/48`（公网基准测试段），不要用 ULA（如 `fdfe:dcba:9876::/64`），否则浏览器会把 fake-ip 当作局域网地址并触发“访问本地网络”权限提示。
 - `tun.route-exclude-address-set: [cn_ip]` 可让 `cn_ip` 规则集内的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数；它引用的是 `rule-providers` 中的规则集名（`behavior: ipcidr`），不是手动创建的 nft set，且需 `auto-route` + `auto-redirect` + nftables，不能同时配置 `routing-mark`。可直接使用 `MetaCubeX/meta-rules-dat` 的 `geo/geoip/cn.mrs`（`format: mrs`，同时包含国内 IPv4 与 IPv6 CIDR，单个规则集即可覆盖双栈）；GitHub 直连失败时给规则集配置 `proxy` 或改用 `gh-proxy` 镜像地址。
+- 示例中包含 `sniffer` 参考配置：开启嗅探用于 real-ip 域名还原（配合 `fake-ip-filter` 的 `real-ip` 规则）；默认 `override-destination: false`、`parse-pure-ip: false` 保守省资源，`skip-domain` 使用有效域名通配（如 `+.mijia.cloud`）。
 
 ### 构建流程
 

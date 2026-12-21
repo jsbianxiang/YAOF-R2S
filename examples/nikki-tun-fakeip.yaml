@@ -34,6 +34,36 @@ dns:
     - 223.5.5.5
     - 223.6.6.6
 
+# 域名嗅探：对 fake-ip 域名是兜底，对 fake-ip-filter 中设为 real-ip 的域名
+# （如 cn_domain / private_domain）可从 TLS SNI / HTTP Host / QUIC SNI 还原域名，供规则匹配。
+sniffer:
+  enable: true
+  # fake-ip 已有映射；保持 false，避免强制 DNS 映射误判共享 IP / CDN
+  force-dns-mapping: false
+  # 不嗅探没有 DNS 映射的纯 IP 连接，降低 R2S 开销；需要时再改 true
+  parse-pure-ip: false
+  # 嗅探到的域名只用于规则匹配，不覆盖实际连接目标；改 true 则按域名远端解析
+  override-destination: false
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+  # 强制嗅探并按域名匹配的站点（适合 real-ip 但仍需域名规则的情况）
+  force-domain:
+    - +.v2ex.com
+  # 跳过嗅探的域名；需写有效域名通配（不要写带空格的名称）
+  skip-domain:
+    - +.mijia.cloud
+  # 可按需排除指定客户端/目标地址的嗅探：
+  # skip-src-address:
+  #   - 192.168.0.3/32
+  # skip-dst-address:
+  #   - 192.168.0.3/32
+
 tun:
   enable: true
   # mihomo 自研协议栈（默认）；异常时可尝试 mixed / system
