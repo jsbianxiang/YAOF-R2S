@@ -14,7 +14,11 @@ dns:
   listen: 0.0.0.0:1053
   ipv6: true
   enhanced-mode: fake-ip
-  fake-ip-range: 198.18.0.1/16
+  fake-ip-range: 198.18.0.0/15
+  # IPv6 fake-ip 使用 2001:2::/48（RFC 5180 基准测试段，属于公网单播而非 ULA/私网），
+  # 避免浏览器把 fake-ip 判为局域网地址而弹出“请求访问本地网络/局域网探测”权限。
+  # 不要用 fdfe:dcba:9876::/64 等 ULA 段；TUN 的 inet6-address 仍保持 fdfe:dcba:9876::1/126。
+  fake-ip-range6: 2001:2::/48
   fake-ip-filter:
     - '*.lan'
     - '*.local'

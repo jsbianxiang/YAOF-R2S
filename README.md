@@ -31,6 +31,7 @@ uci commit dhcp
 /etc/init.d/dnsmasq restart
 ```
 - 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
+- IPv6 fake-ip 使用 `fake-ip-range6: 2001:2::/48`（公网基准测试段），不要用 ULA（如 `fdfe:dcba:9876::/64`），否则浏览器会把 fake-ip 当作局域网地址并触发“访问本地网络”权限提示。
 
 ### 构建流程
 
