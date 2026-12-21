@@ -32,6 +32,16 @@ uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
 uci commit dhcp
 /etc/init.d/dnsmasq restart
 ```
+- dnsmasq「限制」页（新版 DNS 页面的“限制”标签）建议：最大 EDNS0 数据包大小 `1232`、最大并发查询数 `150`、DNS 查询缓存大小 `1000`–`2000`、最小缓存 TTL `0`、最大缓存 TTL `3600`；单实例转发 mihomo 不需要“添加服务器实例”。其中**最小缓存 TTL 不要用 60**：mihomo fake-ip 的 A/AAAA 记录 TTL 仅 1 秒，dnsmasq 强制延长到 60 秒会把 fake-ip 及短 TTL 记录缓存过久，mihomo 重启/切换配置时可能留下失效 fake-ip 缓存；mihomo 自身已有 DNS 缓存，dnsmasq 只需透传 TTL。对应 UCI：
+```sh
+uci set dhcp.@dnsmasq[0].ednspacket_max='1232'
+uci set dhcp.@dnsmasq[0].dnsforwardmax='150'
+uci set dhcp.@dnsmasq[0].cachesize='2000'
+uci -q delete dhcp.@dnsmasq[0].min_cache_ttl
+uci set dhcp.@dnsmasq[0].max_cache_ttl='3600'
+uci commit dhcp
+/etc/init.d/dnsmasq restart
+```
 - 验证：`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即 fake-ip 生效；保持防火墙软件/硬件流量卸载关闭。
 - IPv6 fake-ip 使用 `fake-ip-range6: 2001:2::/48`（公网基准测试段），不要用 ULA（如 `fdfe:dcba:9876::/64`），否则浏览器会把 fake-ip 当作局域网地址并触发“访问本地网络”权限提示。
 - `tun.route-exclude-address-set: [cn_ip]` 可让 `cn_ip` 规则集内的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数；它引用的是 `rule-providers` 中的规则集名（`behavior: ipcidr`），不是手动创建的 nft set，且需 `auto-route` + `auto-redirect` + nftables，不能同时配置 `routing-mark`。可直接使用 `MetaCubeX/meta-rules-dat` 的 `geo/geoip/cn.mrs`（`format: mrs`，同时包含国内 IPv4 与 IPv6 CIDR，单个规则集即可覆盖双栈）；GitHub 直连失败时给规则集配置 `proxy` 或改用 `gh-proxy` 镜像地址。
