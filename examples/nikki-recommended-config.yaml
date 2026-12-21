@@ -259,8 +259,9 @@ log-level: warning
 
 ipv6: true
 
+# Nikki FAQ 建议：透明代理下 iPhone 等设备高耗电时，TCP Keep Alive 空闲设为 600、间隔 15
 keep-alive-interval: 15
-keep-alive-idle: 15
+keep-alive-idle: 600
 disable-keep-alive: false
 
 find-process-mode: "off"

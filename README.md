@@ -37,6 +37,7 @@ uci commit dhcp
 - `tun.route-exclude-address-set: [cn_ip]` 可让 `cn_ip` 规则集内的目标 IP 在 nftables 层绕过 TUN，减少 mihomo 连接数；它引用的是 `rule-providers` 中的规则集名（`behavior: ipcidr`），不是手动创建的 nft set，且需 `auto-route` + `auto-redirect` + nftables，不能同时配置 `routing-mark`。可直接使用 `MetaCubeX/meta-rules-dat` 的 `geo/geoip/cn.mrs`（`format: mrs`，同时包含国内 IPv4 与 IPv6 CIDR，单个规则集即可覆盖双栈）；GitHub 直连失败时给规则集配置 `proxy` 或改用 `gh-proxy` 镜像地址。
 - 示例中包含 `sniffer` 参考配置（**fake-ip 模式下可选，模板默认 `enable: false` 省 CPU**）：fake-ip 域名自带域名映射，无需嗅探；关闭后 fake-ip-filter 中 real-ip 的域名（如 `cn_domain`、`direct-domain`）只能按 IP/GEOIP 规则匹配。如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，把 `enable` 改为 `true` 并采用折衷参数：`force-dns-mapping: false`、`parse-pure-ip: true`、`override-destination: false`，仅 `sniff.HTTP.override-destination: true`。这样纯 IP 连接可写入 `SniffHost` 参与规则匹配，但不替换目标/重新解析，避免掉速。`skip-domain` 只接受域名通配（如 `+.mijia.cloud`），不能写规则语法；若需代理端按域名远端解析，再考虑全局 `override-destination: true`。
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
+- TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
 
 ### 构建流程
 
