@@ -33,7 +33,7 @@
 | **系统基线** | OpenWrt 25.12 · 官方 ImageBuilder · APK 签名源 |
 | **代理栈** | Nikki 仅内核 + mihomo Meta · TUN（`stack: mips`）+ fake-ip 双栈 |
 | **网络基线** | LAN `192.168.2.1/24` · WAN 静态 `192.168.1.2/24` · WAN6 原生 IPv6 直通 |
-| **关键约束** | 关闭防火墙流量卸载 · `strict-route: false` · 跳过系统 IPv6 检查 |
+| **关键约束** | 关闭防火墙流量卸载 · `strict-route: false` · 跳过系统 IPv6 检查 · dnsmasq 转发 `127.0.0.1#1053` + 忽略解析文件 |
 | **队列管理** | SQM（`cake`，`eth0`）防 bufferbloat · 与 BBR、Nikki TUN 共存 |
 | **配置模板** | [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml) · [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml) |
 
@@ -94,7 +94,7 @@ flowchart LR
 - 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)。
 - 完整配置模板见 [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml)：基于实际配置脱敏整理，包含锚点、订阅 provider、核心配置、TUN、折衷 sniffer、DNS（fake-ip-filter + nameserver-policy）、proxy-groups、rules（DNS 服务、QUIC 拦截、业务分流、IP 规则与兜底）及 rule-providers；使用前替换 `proxy-providers` 的订阅链接占位与弱口令即可。按 DustinWin 建议，`fakeip-filter_domain` / `trackerslist_domain` 只放在 `dns.fake-ip-filter` 中强制返回真实 IP，并配 `nameserver-policy` 走直连 DNS，不在 `rules` 中引用（模板中保留了注释可选规则）。
 - 也可以只把其中的 `dns` / `sniffer` / `tun` / `rules` 段合并进现有 mihomo `config.yaml`，保留原有的 `proxies`、`proxy-groups`、`rule-providers`。
-- Nikki 仅内核模式不会改动 dnsmasq，需手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
+- Nikki 仅内核模式**不会改动 dnsmasq**，必须手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
 
 ```sh
 uci set dhcp.@dnsmasq[0].noresolv='1'
@@ -171,8 +171,21 @@ tun:
 
 仅内核（`core_only=1`）时，Nikki 只作为 mihomo 的启动器和管理面板，不再生成 mixin、不配置防火墙/路由/DNS 劫持，也不改 dnsmasq；分流、DNS、TUN 行为全部由 mihomo 配置自身完成。
 
+> [!CAUTION]
+> **仅内核模式最容易遗漏的一步：手动配置 dnsmasq 转发到 mihomo 的 `127.0.0.1#1053` 并勾选“忽略解析文件”（`noresolv=1`）。** Nikki 仅内核模式不会替你改 dnsmasq；不改则 LAN 客户端的 DNS 查询不会进入 mihomo 的 fake-ip 与 `nameserver-policy`，表现为 fake-ip 不生效（`nslookup baidu.com 192.168.2.1` 不返回 `198.18.x.x`）、分流异常甚至 DNS 不可用。
+>
+> ```sh
+> uci set dhcp.@dnsmasq[0].noresolv='1'
+> uci -q delete dhcp.@dnsmasq[0].server
+> uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053'
+> uci commit dhcp
+> /etc/init.d/dnsmasq restart
+> ```
+>
+> 验证：`uci show dhcp.@dnsmasq[0] | grep -E 'noresolv|server'` 应看到 `noresolv='1'` 与 `server='127.0.0.1#1053'`；`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 即生效。另需关闭 OpenWrt 防火墙“DNS 重定向”，避免绕过 dnsmasq。
+
 - **Nikki 仍负责**：拉起 `/usr/libexec/mihomo -d /etc/nikki/run`（日志 `/var/log/nikki/core.log`）；把所选配置文件/订阅复制为 `/etc/nikki/run/config.yaml`（每次启动覆盖，改配置请改 `/etc/nikki/profiles/` 下的源文件或订阅）；`test_profile=1` 时用同一套环境变量执行 `mihomo -t` 校验；`start_delay` 开机延迟、定时重启/清日志、procd rlimit 与 respawn；`fast_reload=1` 时“保存并应用”用 HUP 重载。
-- **Nikki 不再负责**：LuCI“混入配置”和“代理配置”页全部不生效（`ipv4_proxy/ipv6_proxy/lan_proxy/router_proxy`、DNS 劫持、访问控制、保留 IP、绕过中国大陆 IP、TUN 等待超时等均为插件透明代理模式功能）；不会把 `tun.auto-route` / `auto-redirect` / `auto-detect-interface` 强制改 `false`；不配置 nftables/路由/DNS 劫持，也不改 dnsmasq（需按上文手动把 dnsmasq 转发到 `127.0.0.1#1053`，并关闭 OpenWrt 防火墙“DNS 重定向”）。
+- **Nikki 不再负责**：LuCI“混入配置”和“代理配置”页全部不生效（`ipv4_proxy/ipv6_proxy/lan_proxy/router_proxy`、DNS 劫持、访问控制、保留 IP、绕过中国大陆 IP、TUN 等待超时等均为插件透明代理模式功能）；不会把 `tun.auto-route` / `auto-redirect` / `auto-detect-interface` 强制改 `false`；不配置 nftables/路由/DNS 劫持，**也不改 dnsmasq**（必须按上文手动把 dnsmasq 转发到 `127.0.0.1#1053` 并勾选“忽略解析文件”，同时关闭 OpenWrt 防火墙“DNS 重定向”）。
 - **环境变量**：`nikki.init` 通过 `procd_append_param env` 传给核心，不受 `core_only` 限制，修改后重启 Nikki 生效：
 
 | 环境变量（Nikki 界面项） | 作用 | 仅内核 + R2S 建议 |
