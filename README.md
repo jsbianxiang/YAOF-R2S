@@ -197,13 +197,13 @@ tun:
 
 SQM 解决 **bufferbloat（缓冲膨胀）**：下载/上传跑满时延迟飙升、视频通话/游戏卡顿。固件已预装 `luci-app-sqm`（及其 `sqm-scripts`、`tc`、`cake` 等依赖，可用下方命令确认）与中文包；接口选物理 WAN **`eth0`**（不是 `utun0`），路径为 LAN → TUN/Nikki → `eth0` 出口排队。防火墙软件/硬件流量卸载必须保持关闭（`zzzz-yaof-lan-ip` 已设置），否则 qdisc 会被绕过。
 
-以 **100M 下行 / 20M 上行** 电信宽带为例（留 5% 余量）：
+以实测 **125M 下行 / 27M 上行** 电信宽带为例（留 5%–8% 余量）：
 
 | 项目 | 建议值 |
 | --- | --- |
 | Interface | `eth0`（R2S WAN 口） |
-| Download speed | `95000` kbit/s（95 Mbps；实测若只有约 93–95 Mbps 就填 `90000`~`92000`） |
-| Upload speed | `18500` kbit/s（18.5 Mbps；想更稳可填 `18000`） |
+| Download speed | `118000` kbit/s（118 Mbps，约实测 125 的 94%；若测速波动或跑不满可降到 `112000`~`115000`） |
+| Upload speed | `25000` kbit/s（25 Mbps，约实测 27 的 93%；想更稳可填 `24300`） |
 | Queue Discipline | `cake` |
 | Script | `piece_of_cake.qos`（轻量省心；多设备每台公平可用 `layer_cake.qos`，R2S 上略吃 CPU） |
 | Link Layer Adaptation | `Ethernet`（R2S 到光猫是普通以太网；若改为 R2S 自己 PPPoE 拨号则选 `PPPoE`） |
@@ -214,8 +214,8 @@ LuCI：**网络 → SQM QoS** 勾选 Enable SQM，按上表填写后 Save & Appl
 ```sh
 uci set sqm.@queue[0].enabled='1'
 uci set sqm.@queue[0].interface='eth0'
-uci set sqm.@queue[0].download='95000'
-uci set sqm.@queue[0].upload='18500'
+uci set sqm.@queue[0].download='118000'
+uci set sqm.@queue[0].upload='25000'
 uci set sqm.@queue[0].qdisc='cake'
 uci set sqm.@queue[0].script='piece_of_cake.qos'
 uci set sqm.@queue[0].linklayer='ethernet'
@@ -224,7 +224,7 @@ uci commit sqm
 /etc/init.d/sqm restart
 ```
 
-- **按实测速率填写**：先用本省电信官方测速页（`189.cn` → 宽带测速，或 `speedtest.10000.cn`）或 `speedtest.cn` 选同省电信节点、网线直连 LAN 实测；`download`/`upload` 取实测值的 90%–95%，宁略低不填满。上传更容易 bufferbloat，`18000`~`18500` 均可，观察满载 `ping` 再微调。
+- **按实测速率填写**：先用本省电信官方测速页（`189.cn` → 宽带测速，或 `speedtest.10000.cn`）或 `speedtest.cn` 选同省电信节点、网线直连 LAN 实测；`download`/`upload` 取实测值的 90%–95%，宁略低不填满。上传更容易 bufferbloat，`24300`~`25000` 均可，观察满载 `ping` 再微调。
 - **验证**：`tc -s qdisc show dev eth0` 与 `tc -s qdisc show dev ifb4eth0` 应看到 `cake`；跑测速/下载占满带宽时 `ping 223.5.5.5` 延迟应基本稳定（不飙到数百毫秒），也可用 Waveform Bufferbloat 测试对比。
 - **与 BBR / Nikki 的关系**：SQM 在 `eth0` 队列层整形，内核 BBR（`sysctl net.ipv4.tcp_congestion_control=bbr`）在路由器自身 TCP 端点生效，两者互补不冲突；SQM 与 Nikki TUN 共存，但若开 SQM 后 R2S CPU 偏高或速度上不去，可改 `fq_codel`、降低限速值或关闭 SQM。
 - **前置检查**：`apk list --installed | grep -E 'sqm|sched'`、`lsmod | grep -E 'sch_cake|ifb'`；缺少 `cake` 时 `apk add kmod-sched-cake kmod-ifb`。
