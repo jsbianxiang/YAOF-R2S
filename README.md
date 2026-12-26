@@ -146,7 +146,23 @@ uci commit dhcp
    - **Provider 入口偏好**：`proxy-providers` 的 `override` 设了 `ip-version: ipv4-prefer`，节点 `server` 域名为双栈时优先走 IPv4 连节点入口（TCP 并发解析、IPv4 不可达自动回退 IPv6），规避国内 IPv6 国际链路绕路问题，与落地双栈能力互不冲突。
    - **`IPv6 出口` 策略组 + `IP-CIDR6` 兜底规则**：`rules` 在 `cn_ip`（国内 v4/v6 直连）之后、`MATCH` 之前加了 `IP-CIDR6,::/0,IPv6 出口,no-resolve`，把非国内且未还原出域名的纯 IPv6 连接单独交给 **`IPv6 出口`** 组（默认跟随 `默认代理`），避免它掉进 `漏网之鱼` 随机选中 IPv4-only 节点。遇到此类连接超时，可在面板把 `IPv6 出口` 手动选到确认支持 IPv6 落地的双栈节点上。
    - **推荐进阶解法——开启 Sniffer**：把 `sniffer.enable` 改为 `true`（已预置 `override-destination: true` + `force-dns-mapping: false`），通过 TLS/QUIC SNI 把纯 IPv6 连接还原出域名并替换目标为域名（清空原 IPv6 字面量 IP），使其命中域名规则且发给代理服务端的是域名而非纯 IPv6 地址，由服务端远端解析出 A 记录走 IPv4，IPv4-only 落地节点也能正常工作；`IP-CIDR6` 只兜住少数嗅探不出域名（如 ECH 加密 ClientHello）的连接。
-3. **订阅显示名与专属组**：模板节点前缀为 `[主订阅] ` / `[备订阅] `（对应 `provider1` / `provider2`），顶层策略组也有同名的 **`主订阅`** / **`备订阅`** 专属自动测速组（只测速对应订阅），各地区策略组则默认双订阅混测自动择优。
+3. **订阅显示名与专属组**：模板节点前缀为 `[主订阅] ` / `[备订阅] `（对应 `provider1` / `provider2`），顶层策略组也有同名的 **`主订阅`** / **`备订阅`** 专属自动测速组（只测速对应订阅），各地区「XX自动 / XX故转」子组默认双订阅混测自动择优。手动「XX策略」组经 `Anchor_HS` 带上了双订阅 `use` 与各组地区 `filter`：候选列表前两项仍是 `[XX自动, XX故转]` 子组，后面直接平铺该地区匹配 `filter` 的原始节点，方便在面板手动钉死具体节点（若只想保留两个子组，删掉 `Anchor_HS` 的 `use` 字段即可）。
+
+#### 链式代理脱敏示例（`proxies` 的 `🇺🇸链式代理` + `链式前置` 组）
+
+- 模板预置了一个可照抄的链式落地骨架：静态节点 `🇺🇸链式代理` 通过 `dialer-proxy: 链式前置` 先经 **`链式前置`** select 组（从 `provider1` 按 `Anchor_AL` 过滤挑选）中转，再连接落地出口；节点名已加入 `Anchor_PG`/`OP`/`LD` 三个候选列表末尾（不影响默认首选）。
+- **示例值不可直接连接**：`server: 192.0.2.10`（RFC 5737 文档保留段）、`port: 12345` 与账号密码全是占位，使用前请替换成你自己的落地节点参数（`type` 也可换 `socks5`/`ss`/`vmess` 等），替换前不要在面板选中它；若不用链式代理，删除该节点与 `链式前置` 组并同步从三个候选列表中移除即可。
+
+#### 防手机「私人 DNS」绕过（853 拦截 + 嗅探兜底两层配合）
+
+- **主力：`rules` 默认启用 `- DST-PORT,853,REJECT`**（放在 DNS 服务规则之后、`MATCH` 之前）：`DST-PORT` 只比对端口、不区分协议，一条同时拦截 TCP 853（DoT）和 UDP 853（DoQ）。用 `REJECT` 立即拒绝而非 `DROP` 超时，让手机「自动」模式私人 DNS 快速回落到路由器 53 端口，经 TUN `dns-hijack` 进入 mihomo fake-ip。它不影响 mihomo 自身 `default-nameserver` 里的 `tls://1.12.12.12:853`（自举走直连拨号，不进 TUN 入站规则链）。如不希望禁止 DoT/DoQ，注释该行即可。
+- **手机端必须配合设为「自动」或「关闭」**：若设为「指定私人 DNS 服务商主机名（严格模式）」，安卓在 853 被断后会判定无网络、**不会回落 53**（国产 ROM 无「自动」选项时选「关闭」）。
+- **第二道防线（可选开启嗅探 `enable: true`，参数已预置方案 A）**：853 拦不住浏览器/App 在 443 上的自建 DoH（DoH3 也可能被 UDP 443 规则回退 TCP）；这类连接拿到真实 IP 进 TUN 后 `Host` 为空，开启 `sniffer` 后靠预置的 `parse-pure-ip: true` + `force-dns-mapping: false` + `override-destination: true` 嗅探 TLS/HTTP SNI 还原域名并交给代理远端解析（走 DIRECT 的纯 IP 嗅探域名会本地重解析一次）。**不要把 853 加进 `sniff.TLS.ports`**（只能嗅出 DoT 服务器自己的名字，解不开隧道）。已知边界：若浏览器经自建 DoH 拿到 **ECH 公钥**加密了 ClientHello 真实 SNI，嗅探无法还原——因此源头拦截 853 + 手机改回自动/关闭才是根本解法。
+
+#### 嗅探与 STUN/Tracker 解析的实测取舍
+
+- **嗅探默认 `enable: false`**：源码 `shouldOverride` 仅在「`parse-pure-ip: true` 遇纯 IP / `force-dns-mapping: true` 遇映射域名 / 命中 `force-domain`」三种条件下触发嗅探；若把 `enable` 改为 `true` 却把 `parse-pure-ip` 与 `force-dns-mapping` 都设为 `false` 且 `force-domain` 为空，嗅探一次也不会执行（等效关闭），所以无需开 `enable: true` 追求假安全感。
+- **`nameserver-policy` 默认不指定 `fakeip-filter_domain` / `trackerslist_domain`**（已注释备好）：这样这两个集合中未与 `geolocation-!cn`/`cn_domain` 重叠的域名落到默认 `nameserver`（境外 DoH 代理解析），实测拿到干净无污染的真实 IP 对 BT tracker 与海外 STUN 更稳；国内 `cn_domain`（如 `stun.qq.com`）仍命中 `cn_domain → *Anchor_Direct_DNS` 走国内 DoH。若希望非重叠 STUN 也走国内 DoH 就近解析，取消那两行注释即可（位置保持在 `geolocation-!cn`/`cn_domain` 之前）。
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 - TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
 

@@ -57,6 +57,7 @@ Anchor_PR:
 # 引用它的策略组会继承 type: select 和 proxies 候选列表（面板组名取各组自己的 name，select 默认选中列表第一项）。
 # 同步维护提醒：Anchor_PG / Anchor_OP / Anchor_LD 三份地区列表排序不同（YAML 不支持数组拼接），
 # 后续增删或改名地区策略组（如 XX策略）时，务必同时修改下面三个列表。
+# 列表中的「🇺🇸链式代理」是下方 proxies: 中的链式落地示例节点（占位地址不可直连，替换为你的真实落地前请勿手动选中）。
 # 默认代理候选列表：供「默认代理」组引用（默认首选：自动选择）
 Anchor_PG:
   &Anchor_PG {
@@ -76,6 +77,7 @@ Anchor_PG:
         其他策略,
         主订阅,
         备订阅,
+        🇺🇸链式代理,
         直接连接,
       ],
   }
@@ -99,6 +101,7 @@ Anchor_OP:
         其他策略,
         主订阅,
         备订阅,
+        🇺🇸链式代理,
         直接连接,
       ],
   }
@@ -123,6 +126,7 @@ Anchor_LD:
         其他策略,
         主订阅,
         备订阅,
+        🇺🇸链式代理,
       ],
   }
 # 纯直连候选列表模板：供「直接连接」组引用（DR = Direct，默认首选：DIRECT）。
@@ -130,9 +134,11 @@ Anchor_LD:
 Anchor_DR: &Anchor_DR { type: select, proxies: [DIRECT], hidden: true }
 
 # ══ 策略锚点 ══
-# 地区手动选择组：只放子组（XX自动 / XX故转），不带测速参数，也不额外平铺裸节点
-# 注：proxies 已显式列出子组且不含 DIRECT，故省略 exclude-type: "DIRECT"
-Anchor_HS: &Anchor_HS { type: select }
+# 地区手动选择组：type select 不带测速参数；继承双订阅 use 并配合各组自身的 filter（地区正则）使用：
+# 面板候选顺序为「显式 proxies 的 [XX自动, XX故转] 子组在前（不受 filter 过滤）+ 匹配该地区 filter 的原始节点在后」，
+# 既能一键选自动/故转，也能在面板直接手动钉死某个具体节点（如指定落地或锁区）。
+# 若你只想保留两个子组、不在列表里平铺原始节点，把下面 use 字段删掉即可。
+Anchor_HS: &Anchor_HS { type: select, use: [provider1, provider2] }
 
 # 故转 / 自动测速组：默认聚合所有 provider 中匹配地区 filter 的节点（靠前缀区分机场）；
 # 主订阅 / 备订阅专属组在各自定义里显式覆盖 use 与 include-all: false 即可只测本订阅。
@@ -457,6 +463,8 @@ tun:
 # - fake-ip-filter 中 real-ip 的域名（如 cn_domain）：经 mihomo DNS 应答时 withMapping 会按 TTL 缓存「真实 IP→域名」供 TUN 反查 Host（多数仍能命中域名规则）；
 #   仅当 TTL 过期/LRU 淘汰、共享 CDN IP 被后查的其他域名覆盖、或客户端自建 DoH 绕过 mihomo DNS 时 Host 才为空，退回按 IP/GEOIP 规则匹配。
 # 下面已预置方案 A 参数（默认 enable: false 完全不生效；需要时把 enable 改为 true 即可）：
+# 开启 enable: true 时的典型用途：作为防绕过「第二道防线」，兜住走 443 DoH 绕过路由器 DNS 拿到真实 IP 的流量并还原 SNI 域名
+#（第一道防线是 rules 里的 DST-PORT,853,REJECT；注意若对方同时经自建 DoH 拿到 ECH 公钥加密了 SNI，嗅探也无法还原，源头拦截仍为主）。
 # - force-dns-mapping: false：已带 fake-ip 域名的连接绝不二次嗅探（既不耗 CPU，也不会因下方 override=true 被重解析 CDN IP）；
 # - parse-pure-ip: true：只对无域名的纯 IP 连接做嗅探，结果写入 SniffHost 供规则匹配（RuleHost 优先取 SniffHost）；
 # - override-destination: true：嗅探成功后把 Host 替换为域名并清空 DstIP（代理出站 metadata.String() 只取 Host/DstIP，不取 SniffHost）：
@@ -464,6 +472,8 @@ tun:
 #   2) 代价是若该纯 IP 连接最终走 DIRECT，路由器需重新解析一次该域名（多一次本地 DNS 查询，极少数 CDN 可能换到不同节点 IP）。
 # 【双栈网络开启建议】若局域网设备开了浏览器自带安全 DNS（DoH）绕过路由器 DNS 拿到真实海外 IPv6，
 # 开启 enable: true 后，TLS/QUIC 嗅探出 SNI 即可交由代理服务端远端解析域名。
+# 【避坑】源码 shouldOverride 只有三条触发路：parse-pure-ip=true 遇纯 IP、force-dns-mapping=true 遇映射域名、或命中 force-domain。
+# 若把 enable 设为 true 却把 parse-pure-ip 与 force-dns-mapping 都设为 false 且 force-domain 为空，嗅探一次也不会触发（等效 enable: false）。
 # skip-domain 只接受域名通配（不能写规则语法），且尽量小。
 sniffer:
   enable: false
@@ -553,9 +563,8 @@ dns:
     - RULE-SET,fakeip-filter_domain,real-ip
     - RULE-SET,trackerslist_domain,real-ip
 
-    # Google 相关服务
-    - DOMAIN-SUFFIX,services.googleapis.cn,fake-ip
-    - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,fake-ip
+    # Google 相关服务：services.googleapis.cn 与 xn--ngstr-lra8j.com 已由下方 proxy-domain 规则集给 fake-ip（末尾 MATCH,fake-ip 也兜底），无需重复列
+
     # ==================== AI 服务 ====================
     - RULE-SET,openai_domain,fake-ip
     - RULE-SET,anthropic_domain,fake-ip
@@ -601,11 +610,11 @@ dns:
     "dns.quad9.net": *Anchor_Proxy_DNS
     # 注：以上 dns.google / dns.cloudflare.com / dns.quad9.net 三行仅对「局域网客户端查询这些 DoH 域名」生效；
     # mihomo 自己连接 DoH 服务器时的域名自举仍只走上方 default-nameserver（源码机制）。
-    # STUN 与 BT tracker 域名（「返回真实 IP」由上方 fake-ip-filter 的 real-ip 决定，本策略指定用国内 DoH 查询该真实 IP）：
-    # nameserver-policy 按书写顺序先匹配先赢，下方 rule-set 行须保持在 geolocation-!cn / cn_domain 上方，避免重叠域名被海外集抢走（引用规则集须带 rule-set: 前缀）；
-    # 个别 tracker 若日后被国内 DoH 污染/屏蔽，可在本行上方紧邻加具体域名键（如 "+.某tracker域名": *Anchor_Proxy_DNS，位于下方 rule-set:trackerslist_domain 之前先命中）覆盖走境外解析
-    "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
-    "rule-set:trackerslist_domain": *Anchor_Direct_DNS
+    # STUN 与 BT tracker 域名：默认【不指定】rule-set 策略，让其落入下方 geolocation-!cn 或默认 nameserver（*Anchor_Proxy_DNS 境外 DoH 代理解析），
+    # 实测这样拿到的真实 IP 更干净、可避免个别 tracker 被国内递归 DoH 污染/屏蔽（「返回真实 IP 而非假 IP」由上方 fake-ip-filter 的 real-ip 保证）；
+    # 国内 STUN（如 stun.qq.com）会命中下方 cn_domain 仍走国内直连 DoH。若你希望非重叠的 STUN 也走国内 DoH 就近解析，取消下面两行注释即可（保持在本位置，位于 geolocation-!cn/cn_domain 之前先匹配）：
+    # "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
+    # "rule-set:trackerslist_domain": *Anchor_Direct_DNS
     "+.services.googleapis.cn": *Anchor_Proxy_DNS
     "+.xn--ngstr-lra8j.com": *Anchor_Proxy_DNS
     "rule-set:openai_domain": *Anchor_Proxy_DNS
@@ -652,8 +661,32 @@ dns:
   # fallback-lazy-query: false # 仅 fallback 生效：true 时先判断 nameserver 结果是否满足 fallback-filter 再决定要不要查 fallback
   # listen-routing-mark: 0     # 给本机 DNS 监听 socket 打 SO_MARK 路由标记（仅特定 TPROXY/多路由表方案需要，普通 TUN 路由器勿设，默认 0）
 
+# ══ 静态落地节点（链式代理脱敏示例）══
+# 「🇺🇸链式代理」通过 dialer-proxy 指定经下方「链式前置」策略组中转后再连接本落地节点（实现前置机场节点 → 静态落地出口的两跳链路）。
+# 注意：server / port / username / password 全部是占位示例（192.0.2.10 为 RFC 5737 文档保留 IP，绝不可直接连接）！
+# 使用前请改成你自己的落地节点参数（type 也可换 socks5/ss/vmess 等并补齐对应字段）；若不用链式代理，删除本节点、「链式前置」组，
+# 并把三个候选列表锚点（Anchor_PG / Anchor_OP / Anchor_LD）里的「🇺🇸链式代理」一并删掉即可。
+proxies:
+  - name: 🇺🇸链式代理
+    dialer-proxy: 链式前置
+    type: http
+    server: 192.0.2.10  # 示例占位地址（TEST-NET-1 文档保留段），请替换为真实落地 IP/域名
+    port: 12345         # 示例端口，请替换
+    username: user      # 示例用户名，请替换
+    password: pass      # 示例密码，请替换
+
 # ══ 服务组 ══
 proxy-groups:
+  # 链式前置：为上方「🇺🇸链式代理」提供中转前置节点（默认从 provider1 按 Anchor_AL 过滤，可在面板手动切换前置节点）
+  - {
+      name: 链式前置,
+      type: select,
+      filter: *Anchor_AL,
+      use: [provider1],
+      include-all: false,
+      hidden: false,
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
+    }
   - {
       name: 默认代理,
       <<: *Anchor_PG,
@@ -1024,6 +1057,14 @@ rules:
   - DOMAIN,dns.cloudflare.com,默认代理
   - DOMAIN,dns.quad9.net,默认代理
 
+  # ==================== 拦截 DoT / DoQ（防手机「私人 DNS」绕过） ====================
+  # 853 端口：TCP 为 DoT、UDP 为 DoQ；DST-PORT 只比对端口（源码 rules/common/port.go 不限制协议），一条同时拦截 TCP+UDP 853。
+  # 用 REJECT 立即回拒绝包，让手机「自动」模式的私人 DNS 快速失败、回落到路由器 53 端口 → 经 TUN dns-hijack 进 mihomo fake-ip。
+  # 不影响 mihomo 自身 default-nameserver 里的 tls://1.12.12.12:853（mihomo 自举走直连拨号，不经过 TUN 入站规则链，其余上游均为 443 DoH）。
+  # 注意：若手机设为「指定私人 DNS 服务商主机名（严格模式）」，安卓被断 853 会判无网络而不回落 53，需改回「自动」或「关闭」；
+  # 若你不想禁止局域网设备使用 DoT/DoQ，把下面一行注释掉即可。
+  - DST-PORT,853,REJECT
+
   # ==================== STUN / BT tracker ====================
   # 按 DustinWin 建议，fakeip-filter_domain / trackerslist_domain 只放在 dns.fake-ip-filter 中
   # 强制返回真实 IP，不在 rules 中引用；如确需强制直连/屏蔽，再取消下面注释：
@@ -1037,8 +1078,7 @@ rules:
   - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip,no-resolve)))),REJECT
 
   # ==================== Google 相关服务 ====================
-  - DOMAIN-SUFFIX,services.googleapis.cn,默认代理
-  - DOMAIN-SUFFIX,xn--ngstr-lra8j.com,默认代理
+  # services.googleapis.cn 与 xn--ngstr-lra8j.com 已由下方 RULE-SET,proxy-domain 覆盖到「默认代理」（两个域名均在 proxy-domain 清单首条），无需重复
 
   # ==================== AI 服务 ====================
   - RULE-SET,openai_domain,ChatGPT
