@@ -24,45 +24,7 @@ die() {
     exit 1
 }
 
-resolve_version() {
-    local req="${1:-}"
-    local default_major="25.12"
-    if [ -z "$req" ] || [ "$req" = "latest" ]; then
-        req="$default_major"
-    fi
-
-    local versions
-    versions=$(curl -fsSL --retry 3 https://downloads.openwrt.org/releases/ 2>/dev/null | \
-        grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/"' | \
-        sed 's/href="//;s/\///;s/"//' | sort -V || true)
-
-    if [ -z "$versions" ]; then
-        versions=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git 2>/dev/null | awk -F'/' '{print $NF}' | sed 's/^v//' || true)
-    fi
-
-    if echo "$versions" | grep -qx "$req"; then
-        echo "$req"
-        return
-    fi
-
-    local matched
-    local escaped_req="${req//./\\.}"
-    matched=$(echo "$versions" | grep -E "^${escaped_req}\.[0-9]+" | grep -v 'rc' | sort -V | tail -n 1 || true)
-    if [ -n "$matched" ]; then
-        echo "$matched"
-        return
-    fi
-
-    matched=$(echo "$versions" | grep -E "^${escaped_req}" | grep -v 'rc' | sort -V | tail -n 1 || true)
-    if [ -n "$matched" ]; then
-        echo "$matched"
-        return
-    fi
-
-    echo "${req:-25.12.6}"
-}
-
-VERSION=$(resolve_version "$VERSION")
+VERSION=$(bash "${SCRIPT_DIR}/resolve-version.sh" "$VERSION")
 log "Using OpenWrt release: ${VERSION}"
 
 case "$TARGET" in
@@ -100,10 +62,11 @@ patch_imagebuilder_abi_suffix() {
 
 patch_imagebuilder_abi_suffix
 
+# Trust anchor for the third-party APK feed is vendored in this repo (keys/), not fetched live on each build.
+LOCAL_KEY="${ROOT_DIR}/keys/custom-feed.rsa.pub"
+[ -s "$LOCAL_KEY" ] || die "Vendored feed signing key missing: ${LOCAL_KEY}"
 mkdir -p "${IB_DIR}/keys"
-KEY_URL="https://qiusimons.github.io/OpenWrt-Add/keys/custom-feed.rsa.pub"
-log "Fetching feed signing key: ${KEY_URL}"
-curl -fsSL --retry 3 --retry-delay 2 "$KEY_URL" -o "${IB_DIR}/keys/custom-feed.rsa.pub" || die "Failed to download feed signing key"
+cp -f "$LOCAL_KEY" "${IB_DIR}/keys/custom-feed.rsa.pub"
 
 FEED_URL="https://qiusimons.github.io/OpenWrt-Add/${ARCH}/packages.adb"
 if ! grep -qxF "$FEED_URL" "${IB_DIR}/repositories"; then
@@ -118,14 +81,16 @@ if [ -d "${ROOT_DIR}/files" ]; then
     cp -af "${ROOT_DIR}/files/." "$OVERLAY_DIR/"
 fi
 
+# Pin helper script to a reviewed commit instead of tracking a moving master branch.
+CLEAN_OVERLAY_REF="${CLEAN_OVERLAY_REF:-7ae3c6b928d8ba6cacd60a5a5f581013bd0662a2}"
 mkdir -p "${OVERLAY_DIR}/usr/bin"
-FUCK_URL="https://raw.githubusercontent.com/QiuSimons/OpenWrt-Add/master/core/tools/clean-overlay.sh"
-log "Fetching fuck utility: ${FUCK_URL}"
+FUCK_URL="https://raw.githubusercontent.com/QiuSimons/OpenWrt-Add/${CLEAN_OVERLAY_REF}/core/tools/clean-overlay.sh"
+log "Fetching fuck utility (pinned ${CLEAN_OVERLAY_REF}): ${FUCK_URL}"
 curl -fsSL --retry 3 --retry-delay 2 "$FUCK_URL" -o "${OVERLAY_DIR}/usr/bin/fuck" || die "Failed to download clean-overlay.sh"
 chmod +x "${OVERLAY_DIR}/usr/bin/fuck"
 
 mkdir -p "${OVERLAY_DIR}/etc/apk/keys"
-cp -af "${IB_DIR}/keys/custom-feed.rsa.pub" "${OVERLAY_DIR}/etc/apk/keys/"
+cp -f "$LOCAL_KEY" "${OVERLAY_DIR}/etc/apk/keys/custom-feed.rsa.pub"
 
 mkdir -p "${OVERLAY_DIR}/etc/apk/repositories.d"
 echo "https://qiusimons.github.io/OpenWrt-Add/${ARCH}/packages.adb" > "${OVERLAY_DIR}/etc/apk/repositories.d/customfeeds.list"
@@ -144,7 +109,19 @@ load_packages() {
 PACKAGES="$(load_packages "${ROOT_DIR}/profiles/packages.common") $(load_packages "${ROOT_DIR}/profiles/${PACKAGES_PROFILE}")"
 BUILD_LOG="${WORK_DIR}/build.log"
 SKIPPED_PACKAGES=""
+# Packages that MUST never be silently dropped from the firmware.
+# Override/extend via environment variable REQUIRED_PACKAGES.
+REQUIRED_PACKAGES="${REQUIRED_PACKAGES:-luci-app-nikki mihomo-meta dnsmasq-full}"
+ROOTFS_PARTSIZE="${ROOTFS_PARTSIZE:-1024}"
 MAX_SKIP_ROUNDS=5
+
+is_required_pkg() {
+    local name="$1" req
+    for req in $REQUIRED_PACKAGES; do
+        [ "$name" = "$req" ] && return 0
+    done
+    return 1
+}
 
 build_firmware() {
     local packages="$1"
@@ -152,7 +129,7 @@ build_firmware() {
         PROFILE="$PROFILE" \
         PACKAGES="$packages" \
         FILES="$OVERLAY_DIR" \
-        ROOTFS_PARTSIZE="1024" 2>&1 | tee "$BUILD_LOG"
+        ROOTFS_PARTSIZE="$ROOTFS_PARTSIZE" 2>&1 | tee "$BUILD_LOG"
 }
 
 missing_packages_from_log() {
@@ -173,46 +150,103 @@ while :; do
     missing="$(missing_packages_from_log "$BUILD_LOG" | sort -u)"
     kept=""
     skipped=""
+    removed_any=0
     for pkg in $PACKAGES; do
-        if printf '%s\n' "$missing" | grep -qxF -- "$pkg"; then
-            skipped="${skipped}${skipped:+ }${pkg}"
+        bare="${pkg#-}"
+        if printf '%s\n' "$missing" | grep -qxF -- "$bare" || printf '%s\n' "$missing" | grep -qxF -- "$pkg"; then
+            removed_any=1
+            # Negative entries (-pkg) are exclusions: if the feed no longer ships that package,
+            # simply drop the exclusion entry and retry, do not count it as missing from firmware.
+            case "$pkg" in
+                -*) log "Exclusion entry -${bare} is absent from repositories; removing the redundant exclusion." ;;
+                *) skipped="${skipped}${skipped:+ }${bare}" ;;
+            esac
         else
             kept="${kept}${kept:+ }${pkg}"
         fi
     done
 
-    if [ -z "$skipped" ]; then
-        die "Firmware build failed (no unavailable package detected). See ${BUILD_LOG}"
+    if [ "$removed_any" -eq 0 ]; then
+        die "Firmware build failed (unavailable package in log is not in PACKAGES, likely a missing dependency). See ${BUILD_LOG}"
+    fi
+
+    if [ -n "$skipped" ]; then
+        required_missing=""
+        for pkg in $skipped; do
+            if is_required_pkg "$pkg"; then
+                required_missing="${required_missing}${required_missing:+ }${pkg}"
+            fi
+        done
+        if [ -n "$required_missing" ]; then
+            die "REQUIRED package(s) missing from repositories, refusing to build a broken image: ${required_missing}. See ${BUILD_LOG}"
+        fi
     fi
 
     skip_round=$((skip_round + 1))
     if [ "$skip_round" -gt "$MAX_SKIP_ROUNDS" ]; then
-        die "Too many unavailable packages; last skipped: ${skipped}. See ${BUILD_LOG}"
+        die "Too many unavailable packages; last skipped: ${skipped:-none}. See ${BUILD_LOG}"
     fi
 
-    log "WARNING: Package(s) not available in repositories, skipping: ${skipped}"
-    SKIPPED_PACKAGES="${SKIPPED_PACKAGES}${SKIPPED_PACKAGES:+ }${skipped}"
+    if [ -n "$skipped" ]; then
+        log "WARNING: Optional package(s) not available in repositories, skipping: ${skipped}"
+        SKIPPED_PACKAGES="${SKIPPED_PACKAGES}${SKIPPED_PACKAGES:+ }${skipped}"
+    fi
     PACKAGES="$kept"
 done
 
 if [ -n "$SKIPPED_PACKAGES" ]; then
-    log "WARNING: Firmware built without unavailable package(s): ${SKIPPED_PACKAGES}"
+    log "WARNING: Firmware built without unavailable optional package(s): ${SKIPPED_PACKAGES}"
+    echo "::warning::Firmware built without unavailable optional packages: ${SKIPPED_PACKAGES}"
+    printf '%s\n' $SKIPPED_PACKAGES | sort -u > "${OUTPUT_DIR}/skipped-packages.txt"
+else
+    printf '无\n' > "${OUTPUT_DIR}/skipped-packages.txt"
 fi
 
 IB_BIN_DIR="${IB_DIR}/bin/targets/${TARGET}/${SUBTARGET}"
 [ -d "$IB_BIN_DIR" ] || die "Output directory not found: $IB_BIN_DIR"
 
-DATE_STR=$(date +%Y-%m-%d)
+# Post-build verification against the actual installed-package manifest produced by ImageBuilder.
+MANIFEST_FILE="$(ls "$IB_BIN_DIR"/*${PROFILE}*.manifest 2>/dev/null | head -n 1 || true)"
+if [ -z "$MANIFEST_FILE" ]; then
+    MANIFEST_FILE="$(ls "$IB_BIN_DIR"/*.manifest 2>/dev/null | head -n 1 || true)"
+fi
+if [ -n "$MANIFEST_FILE" ] && [ -f "$MANIFEST_FILE" ]; then
+    log "Verifying package manifest: ${MANIFEST_FILE}"
+    manifest_pkgs=$(awk '{print $1}' "$MANIFEST_FILE")
+    for req in $REQUIRED_PACKAGES; do
+        if ! printf '%s\n' "$manifest_pkgs" | grep -qxF "$req"; then
+            die "Post-build check failed: required package '$req' is NOT in the built image manifest! See ${MANIFEST_FILE}"
+        fi
+    done
+    if printf '%s\n' "$manifest_pkgs" | grep -qxF "mihomo-alpha"; then
+        die "Post-build check failed: mihomo-alpha was pulled into the image despite -mihomo-alpha exclusion!"
+    fi
+    log "Manifest check passed (required packages present, mihomo-alpha excluded)."
+else
+    log "WARNING: No .manifest file found in ${IB_BIN_DIR}, skipping manifest verification."
+    echo "::warning::No manifest file found to verify required packages."
+fi
+
+DATE_STR="${BUILD_DATE:-$(date -u +%Y-%m-%d)}"
 PLATFORM_LABEL=$(echo "$PROFILE" | sed 's/^friendlyarm_nanopi-/nanopi-/')
 
 MATCH_PATTERN="*sysupgrade.img.gz"
 
-find "$IB_BIN_DIR" -type f -name "$MATCH_PATTERN" | while read -r img; do
+# Clean stale images from previous runs so sha256sums.txt only covers this build.
+rm -f "${OUTPUT_DIR}"/YAOF-*.img.gz "${OUTPUT_DIR}/sha256sums.txt"
+
+found_images=0
+while IFS= read -r img; do
     fname=$(basename "$img")
     clean_suffix=$(echo "$fname" | sed -E "s/^openwrt-.*-${TARGET}-${SUBTARGET}-${PROFILE}-//")
     out_name="YAOF-${PLATFORM_LABEL}-${VERSION}-${DATE_STR}-${clean_suffix}"
     cp -f "$img" "${OUTPUT_DIR}/${out_name}"
     log "Saved: ${out_name}"
-done
+    found_images=$((found_images + 1))
+done < <(find "$IB_BIN_DIR" -type f -name "$MATCH_PATTERN")
 
+[ "$found_images" -gt 0 ] || die "No sysupgrade images produced in ${IB_BIN_DIR}"
+
+(cd "$OUTPUT_DIR" && sha256sum ./*.img.gz > sha256sums.txt)
+log "Generated checksums: ${OUTPUT_DIR}/sha256sums.txt"
 log "Build completed successfully for ${PROFILE}."

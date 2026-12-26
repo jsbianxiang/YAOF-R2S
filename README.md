@@ -75,9 +75,12 @@ flowchart LR
 
 ### 预装包（`profiles/packages.common`）
 
-- 取消上游预装（用上游同款 `-包名` 写法保留在原位并注释原因）：`daeuniverse`、`homeproxy`、`ap-modem`、`ecmp-optimizer`、`natmapt`、`vc100`、`3cat`、`airconnect`、`ddns` + `ddns-scripts-cloudflare`、`upnp` 及对应中文包。
+- 取消上游预装（用上游同款 `-包名` 写法保留在原位并注释原因，中文包同步排除）：
+  - 代理/网络替代方案与冗余服务：`daeuniverse`、`flowcone`（eBPF 分流，与 Nikki 二选一）、`homeproxy`、`vmlinux-btf`（eBPF 专用 BTF，Nikki TUN 不需要）、`appdpi`（DPI 后台吃 CPU，分流已由 mihomo 规则完成）、`ap-modem`、`ecmp-optimizer`、`natmapt`、`vc100`、`3cat`、`airconnect`、`ddns` + `ddns-scripts-cloudflare`、`upnp`。
+  - 高依赖/非刚需工具：`bandix`（带宽监控与 SQM 重叠，且依赖链会拉入 `zoneinfo-all` 数十 MB 全球时区库）、`partexp`（一次性扩容工具却依赖 `parted`/`btrfs-progs`/`e2fsprogs`/`f2fs-tools` 等；确需扩容可临时 `apk add luci-app-partexp` 用后 `apk del` 卸载）、USB 网络共享 4 件套（`kmod-usb-net-cdc-ether`、`kmod-usb-net-ipheth`、`kmod-usb-net-rndis`、`usbmuxd`）。
+  - 以上均同步排除对应 `luci-i18n-*-zh-cn`。
 - 用户自定义预装：`mihomo-meta`（锁定 mihomo 正式版内核）并 `-mihomo-alpha`（排除 alpha）、`openssh-sftp-server`（配合 Dropbear 提供 SFTP）。
-- 保留：Nikki、FlowCone、SQM、Bandix、AppDPI、ARP 绑定、ZeroTier、WireGuard + qrencode、Filemanager、Partexp、ethtool、BBR、zram、`kmod-fs-f2fs`、PWM 风扇、USB 网络共享模块等。
+- 保留：Nikki、SQM、ARP 绑定、ZeroTier、WireGuard + qrencode、Filemanager、ethtool、BBR、zram（1GB 内存防 OOM 保护项）、`kmod-fs-f2fs`、`system-addon`（网卡 GRO/缓冲与 zram 调优）、Vantage 界面与主题、PWM 风扇等。
 
 ### 开机默认脚本（`files/etc/uci-defaults/zzzz-yaof-lan-ip`）
 
@@ -94,6 +97,7 @@ flowchart LR
 - 参考片段见 [`examples/nikki-tun-fakeip.yaml`](examples/nikki-tun-fakeip.yaml)。
 - 完整配置模板见 [`examples/nikki-recommended-config.yaml`](examples/nikki-recommended-config.yaml)：基于实际配置脱敏整理，包含锚点、订阅 provider、核心配置、TUN、折衷 sniffer、DNS（fake-ip-filter + nameserver-policy）、proxy-groups、rules（DNS 服务、QUIC 拦截、业务分流、IP 规则与兜底）及 rule-providers；使用前替换 `proxy-providers` 的订阅链接占位与弱口令即可。按 DustinWin 建议，`fakeip-filter_domain` / `trackerslist_domain` 只放在 `dns.fake-ip-filter` 中强制返回真实 IP，并配 `nameserver-policy` 走直连 DNS，不在 `rules` 中引用（模板中保留了注释可选规则）。
 - 也可以只把其中的 `dns` / `sniffer` / `tun` / `rules` 段合并进现有 mihomo `config.yaml`，保留原有的 `proxies`、`proxy-groups`、`rule-providers`。
+- 模板 `tun` 段已按官方源码 `RawTun` 补全全部参数及注释（含 Wiki 未列出的 `icmp-timeout` 默认 10s、`disable-icmp-forwarding`、源/目的端口排除、`auto-redirect` mark 与 iproute2 索引参数、`loopback-address` 等）。注意：`route-address-set` 与 `route-exclude-address-set` 任一非空即占用全局路由标记，不可再开顶层 `routing-mark`；`include-interface`/`exclude-interface` 互斥且切勿照抄示例写 `eth0`/`eth1`（会断 LAN 代理）；TUN 的 IPv4 地址由 `dns.fake-ip-range` 派生，不支持 `inet4-address`；旧写法 `inet4-route-address` 等已废弃，统一用 `route-address`/`route-exclude-address`。
 - Nikki 仅内核模式**不会改动 dnsmasq**，必须手动配置（LuCI：网络 → DHCP/DNS → 常规设置，DNS 转发填 `127.0.0.1#1053`，勾选“忽略解析文件”）：
 
 ```sh
@@ -125,7 +129,24 @@ uci commit dhcp
 > [!WARNING]
 > `tun.strict-route` 在路由器 + LAN 场景建议保持 `false`：Linux 下 mihomo 的 `strict-route` 只对 TUN 未配置的地址族下发不可达/reject 规则。mihomo 启动时 `verifyIP6()` 若发现系统没有全局 IPv6 地址（常见于 Nikki 早于 WAN6 获取前缀启动），会清空 `inet6-address` 让 TUN 仅启用 IPv4；此时 `strict-route: true` 会在 nftables 的 `output` / `prerouting` 链 reject 所有 IPv6（DHCPv6-PD、RA、LAN 转发均被拦截），表现为 LAN 无法获取 IPv6 前缀/地址。关闭 `strict-route` 即可；若必须开启，需保证 Nikki 在 WAN6 拿到全局 IPv6 后再启动，或给 Nikki 核心设置环境变量 `SKIP_SYSTEM_IPV6_CHECK=1` 让 TUN 始终配置 `inet6-address`（Nikki 界面「环境变量」里的「跳过系统 IPv6 检查」复选框，对应 UCI `nikki.procd.env_skip_system_ipv6_check='1'`，由 Nikki 以 `SKIP_SYSTEM_IPV6_CHECK` 环境变量传给核心；它不是 mihomo 配置项，YAML 中无需也无法配置，不受启动时序影响；也可用 `uci set nikki.config.start_delay='60'` 在开机时延迟启动，仅开机生效且需大于 WAN6 就绪耗时，不如前两者可靠）。
 
-- 示例中包含 `sniffer` 参考配置（**fake-ip 模式下可选，模板默认 `enable: false` 省 CPU**）：fake-ip 域名自带域名映射，无需嗅探；关闭后 fake-ip-filter 中 real-ip 的域名（如 `cn_domain`、`direct-domain`）只能按 IP/GEOIP 规则匹配。如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，把 `enable` 改为 `true` 并采用折衷参数：`force-dns-mapping: false`、`parse-pure-ip: true`、`override-destination: false`，仅 `sniff.HTTP.override-destination: true`。这样纯 IP 连接可写入 `SniffHost` 参与规则匹配，但不替换目标/重新解析，避免掉速。`skip-domain` 只接受域名通配（如 `+.mijia.cloud`），不能写规则语法；若需代理端按域名远端解析，再考虑全局 `override-destination: true`。
+- 示例中包含 `sniffer` 参考配置（**fake-ip 模式下可选，模板默认 `enable: false` 省 CPU**）：fake-ip 域名自带域名映射，无需嗅探；real-ip 域名（如 `cn_domain`）经 mihomo DNS 应答时，`withMapping` 会按记录 TTL 缓存「真实 IP→域名」，TUN 进包时 `preHandleMetadata` 查完 fake-ip 池会再查这张表还原 `Host`（多数仍能命中域名直连规则）；仅当缓存 TTL 过期/LRU 淘汰、共享 CDN IP 被后查的其他域名覆盖或客户端自建 DoH 绕过 mihomo DNS 时 `Host` 才为空、退回 IP/GEOIP 规则（因此 `direct-domain` 刻意放在 `fake-ip` 而非 `real-ip`，靠一对一假 IP 映射保证直连规则稳定命中）。另注：`dns-hijack` 的 `any:53` 与 `tcp://any:53` 在源码中均解析为 `0.0.0.0:53` 且等效重复，单条即可同时劫持 IPv4/IPv6 的 UDP+TCP 53；`fake-ip` 域名的 HTTPS/SVCB(TYPE65) 查询在 mihomo 本地直接返回空应答、不发往上游（`disable-qtype-65` 只对 `real-ip` 上游查询有意义）。模板已预置参数（`force-dns-mapping: false`、`parse-pure-ip: true`、`override-destination: true`），如需对纯 IP/硬编码 IP/纯 IPv6 连接还原域名并交由代理端远端解析，**只需把 `enable` 改为 `true`**。机制说明：因 `force-dns-mapping: false`，已带 fake-ip 域名的连接不会被二次嗅探（不耗额外 CPU，也不会被重解析目标 IP）；只对纯 IP 连接嗅探，且因 `override-destination: true` 会把 `Host` 替换为嗅探域名并清空 `DstIP`（代理出站目标地址只取 `Host`/`DstIP`、不看 `SniffHost`），使代理服务器收到域名并远端解析；代价是这类纯 IP 连接若最终走 `DIRECT`，路由器需重新解析一次该域名。`skip-domain` 只接受域名通配（如 `+.mijia.cloud`），不能写规则语法。
+
+- 模板 `dns` 段已按源码 `RawDNS` 补全全部参数注释（含 Wiki 未列出的 `cache-max-size` 默认 4096、`fake-ip-disable-mapping` 须保持 `false`、`listen-routing-mark`）。双栈参数已显式配置 **`ipv6-timeout: 300`**：注意单位为**毫秒 ms**（默认 100ms），仅在内部双栈并发解析域名目标时控制拿到 A 后最多等待 AAAA 的时间窗，**不影响 fake-ip 下 AAAA 查询即时返回 fake-ip6**；设为 300ms 可减少 AAAA 稍慢被提前放弃的情况。`prefer-h3` 与 `respect-rules: true` 按官方建议保持互斥（`prefer-h3: false`）；`proxy-server-nameserver-policy`（节点域名污染时定向走境外 DNS 的模板）已注释备好。
+
+- 自举 DNS `default-nameserver` 已升级为纯 IP 加密组合（`https://223.5.5.5/dns-query` 阿里 DoH + `tls://1.12.12.12:853` 腾讯 DoT，均已实测证书 IP SAN 匹配与查询正常）：既满足官方「必须为纯 IP 地址」的硬性校验（无需域名二次自举），又用 TLS 加密防运营商劫持 UDP 53 篡改境外 DoH 服务器域名的解析结果；刻意不混入 UDP 明文 DNS（并发查询时污染应答先到先赢，会抵消加密防污染效果）。
+
+- `rules` 段经源码级核查（对照 mihomo `Meta` 分支 `rule_set.go` / `ipcidr_strategy.go` / `tunnel.go`）：UDP 443 非中国 QUIC 拦截中的 `RULE-SET,cn_ip,no-resolve` **必须带 `no-resolve`**，否则 fake-ip 连接（进 TUN 时 `DstIP` 已被清空）会对每个境外域名先做一次本机真实 DNS 解析，既拖慢秒拒回退 TCP，又可能因解析污染出国内 IP 而漏拦；国内域名已被前一条 `NOT,cn_domain` 排除，纯 IP 连接自带真实 `DstIP` 不受影响。`fake-ip-filter` 中 `direct-domain` 设为 `fake-ip`，避免默认关闭 sniffer 时真实 IP 连接 `Host` 为空导致直连规则落空（境外 CDN IP 的直连条目掉进漏网之鱼）。注意：UDP 443 一刀切也会顺带拦截境外 WebRTC/语音视频在 443 端口的 UDP 流量（国内 `cn_ip` 不受影响），属于强制回退 TCP 的预期取舍；不要自行把规则追加到 `MATCH,漏网之鱼` 之后（永不命中）。
+
+#### 混合订阅（部分节点仅 IPv4 落地 / 部分支持双栈）的兼容机制
+
+订阅里的节点有的只能拨 IPv4 目标、有的支持 IPv6 双栈落地时，**常规 `generate_204` 测速测不出这个区别**（因为测速请求的是域名，服务端能代理解析）。要分清两条路径：
+
+1. **走域名的连接（fake-ip 正常命中）：天然兼容，无需处理**。mihomo 把域名透传给代理服务端远端解析，IPv4-only 节点自动拨 IPv4 目标、双栈节点按服务端策略拨 IPv4/IPv6，IPv6 fake-ip（`2001:2::/48`）不会导致 IPv4-only 节点失败。
+2. **纯 IPv6 字面量目标（无域名）：IPv4-only 节点的唯一雷区**。来源通常是客户端开启了浏览器“安全 DNS (DoH)”绕过路由器 dnsmasq 拿到真实海外 AAAA、或海外 real-ip 域名解析出了真实 IPv6。此时流量进 TUN 只有 IPv6 地址没有域名，匹配不上域名规则，会被硬塞给代理节点去连 IPv6 字面量。模板的处理组合：
+   - **Provider 入口偏好**：`proxy-providers` 的 `override` 设了 `ip-version: ipv4-prefer`，节点 `server` 域名为双栈时优先走 IPv4 连节点入口（TCP 并发解析、IPv4 不可达自动回退 IPv6），规避国内 IPv6 国际链路绕路问题，与落地双栈能力互不冲突。
+   - **`IPv6 出口` 策略组 + `IP-CIDR6` 兜底规则**：`rules` 在 `cn_ip`（国内 v4/v6 直连）之后、`MATCH` 之前加了 `IP-CIDR6,::/0,IPv6 出口,no-resolve`，把非国内且未还原出域名的纯 IPv6 连接单独交给 **`IPv6 出口`** 组（默认跟随 `默认代理`），避免它掉进 `漏网之鱼` 随机选中 IPv4-only 节点。遇到此类连接超时，可在面板把 `IPv6 出口` 手动选到确认支持 IPv6 落地的双栈节点上。
+   - **推荐进阶解法——开启 Sniffer**：把 `sniffer.enable` 改为 `true`（已预置 `override-destination: true` + `force-dns-mapping: false`），通过 TLS/QUIC SNI 把纯 IPv6 连接还原出域名并替换目标为域名（清空原 IPv6 字面量 IP），使其命中域名规则且发给代理服务端的是域名而非纯 IPv6 地址，由服务端远端解析出 A 记录走 IPv4，IPv4-only 落地节点也能正常工作；`IP-CIDR6` 只兜住少数嗅探不出域名（如 ECH 加密 ClientHello）的连接。
+3. **订阅显示名与专属组**：模板节点前缀为 `[主订阅] ` / `[备订阅] `（对应 `provider1` / `provider2`），顶层策略组也有同名的 **`主订阅`** / **`备订阅`** 专属自动测速组（只测速对应订阅），各地区策略组则默认双订阅混测自动择优。
 - `skip-domain` 与 `fake-ip-filter` 是两层：前者决定嗅探结果是否采用（命中则丢弃嗅探出的域名、退回纯 IP 规则），后者决定 DNS 返回假 IP 还是真 IP。很多模板把 real-ip 域名同步抄进 `skip-domain`，适用于那些本来只按 IP/直连处理或 SNI 异常易误判的域名；但若想对 real-ip 域名按域名规则精准分流，就不应把它们放进 `skip-domain`。
 - TCP Keep Alive 按 Nikki FAQ 建议：`keep-alive-interval: 15`、`keep-alive-idle: 600`、`disable-keep-alive: false`，可缓解 iPhone 等设备在透明代理下高耗电；若代理服务端会较早断开空闲连接，可把 `keep-alive-idle` 降到 `300` 左右。
 
@@ -204,7 +225,28 @@ tun:
   - DNS：`enable: true`、`listen: 0.0.0.0:1053`、`ipv6: true`、`enhanced-mode: fake-ip`、`fake-ip-range: 198.18.0.0/15`、`fake-ip-range6: 2001:2::/48`、`fake-ip-filter-mode: rule`；`fake-ip-filter` 与 `nameserver-policy`（键写 `rule-set:xxx`）按模板配置，`respect-rules: true`。
   - TUN：`enable: true`、`stack: mips`、`auto-route: true`、`auto-redirect: true`、`auto-detect-interface: true`、`dns-mode: hijack`、`dns-hijack: [any:53, tcp://any:53]`、`device: utun0`、`mtu: 9000`、`strict-route: false`、`gso: true`、`inet6-address: [fdfe:dcba:9876::1/126]`、`congestion-controller` 默认不写（`cubic`，见上文 TUN 拥塞控制说明）、`route-exclude-address`（私网/ULA/链路本地）、`route-exclude-address-set: [cn_ip]`（需 `rule-providers` 中 `behavior: ipcidr` 的 `cn_ip`，且不能配 `routing-mark`）；`sniffer` 默认 `enable: false`。
   - `proxy-providers`、`proxy-groups`、`rule-providers`、`rules` 全部自带（最后 `MATCH,<策略组>`），规则集名和策略组名与 YAML 内一致。
-- **系统侧与验证**：保持防火墙软件/硬件流量卸载关闭；`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 说明 fake-ip 生效；`ip -6 addr show dev utun0` 应能看到 `fdfe:` 地址（未启用 IPv6 时检查 `SKIP_SYSTEM_IPV6_CHECK` 与 WAN6 前缀）。
+- **系统侧与验证**：保持防火墙软件/硬件流量卸载关闭；`nslookup baidu.com 192.168.2.1` 返回 `198.18.x.x` 说明 fake-ip 生效（模板已配 `fake-ip-filter-mode: rule` 与 `cn_domain` real-ip，部分国内域名返回真实 IP 属正常现象）；`ip -6 addr show dev utun0` 应能看到 `fdfe:` 地址（未启用 IPv6 时检查 `SKIP_SYSTEM_IPV6_CHECK` 与 WAN6 前缀）。模板中的 `lan-allowed-ips` 默认收紧为 `127.0.0.0/8`、`192.168.2.0/24` 与 `::1/128`。
+
+#### 刷机后一键配置 / 回滚脚本（`yaof-nikki-setup`）
+
+固件已内置命令行工具 `/usr/sbin/yaof-nikki-setup`。它**不会在首次开机自动执行**（在你还没放订阅配置时强切 dnsmasq 会导致断网），刷完机放好配置后手动运行即可：
+
+1. 先把你的完整 YAML 放进 `/etc/nikki/profiles/`（如 `my-config.yaml`），确保里面已填好订阅链接并改成强口令（模板路径：`/etc/nikki/profiles/my-config.yaml`，权限建议 `chmod 600`）。
+2. SSH 登录路由器执行：
+
+```sh
+# 启用 Nikki 仅内核模式并接通 dnsmasq（参数也可省略，则用当前已选 profile）
+yaof-nikki-setup --enable my-config.yaml
+
+# 查看当前状态
+yaof-nikki-setup --status
+
+# 一键回滚：关闭并禁用 Nikki，恢复 dnsmasq 默认直连 DNS（DNS 异常救急用）
+yaof-nikki-setup --disable
+```
+
+- **安全顺序**：脚本会先写好 Nikki UCI（`core_only=1`、`test_profile=1`、`env_skip_system_ipv6_check=1`、`rlimit_nofile=65536`、`start_delay=0`）并启动 Nikki；**只有确认 mihomo 的 UDP `:1053` 已监听后**，才会把 dnsmasq 切到 `127.0.0.1#1053` 并应用缓存调优参数。
+- 若 mihomo 启动失败或配置校验未通过（30 秒内 1053 未监听），脚本**不会切换 dnsmasq**（若此前已切则会自动恢复），打印 `core.log` 末尾日志并以非零码退出，保证 LAN 上网不断；支持 `file:<文件名>`（或纯文件名）以及已下载到本地的 `subscription:<id>`。
 
 ### SQM（cake）配置建议
 
@@ -244,8 +286,17 @@ uci commit sqm
 
 ### 构建流程
 
-- 仅保留单个 R2S 构建工作流 `R2S-OpenWrt.yml`（已合并原矩阵工作流），移除 X86 / R2C / R3S / R4S 及缓存清理工作流。
-- `scripts/build.sh` 仅支持 `rockchip` 目标。
+- 仅保留单个 R2S 构建工作流 `R2S-OpenWrt.yml`（已合并原矩阵工作流），移除 X86 / R2C / R3S / R4S 及缓存清理工作流；开启 `concurrency` 防止并发触发互相覆盖构建产物。
+- `scripts/build.sh` 仅支持 `rockchip` 目标；版本解析抽取到 `scripts/resolve-version.sh` 供本地脚本与 CI 共用（网络全断且无法确认系列最新版本时直接报错退出，不再回退硬编码旧版本号）。
+- **供应链与完整性加固**：
+  - ImageBuilder 压缩包下载后（含命中 Actions/本地缓存时）强制与 OpenWrt 官方 `sha256sums` 比对，校验不过自动重下或中止构建。
+  - APK 源签名公钥直接内置在本仓库 `keys/custom-feed.rsa.pub`（信任锚来自本仓库 commit，不再每次构建时联网拉取覆盖；上游换密钥时需同步更新该文件）。
+  - `/usr/bin/fuck`（`clean-overlay.sh`）默认固定到已审核的上游 commit SHA（`7ae3c6b9...`），可用环境变量 `CLEAN_OVERLAY_REF` 覆盖，避免上游 `master` 变动直接污染固件。
+- **缺包保护与产物核验**：
+  - 关键包（默认 `luci-app-nikki`、`mihomo-meta`、`dnsmasq-full`，可用环境变量 `REQUIRED_PACKAGES` 覆盖）缺失时**直接中止构建**，绝不发布缺核心的“绿勾”固件。
+  - 普通可选包缺失仍可容错跳过（最多 5 轮），但会写入 `artifact/skipped-packages.txt`、打印 Actions `::warning::` 并**公开列在对应 Release 说明**中。
+  - 负向排除项（如 `-mihomo-alpha`）在源中已不存在时会自动移除该冗余排除并重试，修复了过去因 `missing` 包名不带 `-` 前缀而匹配失败、空转 5 轮退出的 bug。
+  - 构建后检查 ImageBuilder 生成的 `.manifest` 文件，确认关键包确实打入固件且 `mihomo-alpha` 未被依赖偷偷拉回，并为产物生成 `sha256sums.txt`。
 
 ## 构建
 
@@ -256,7 +307,13 @@ Actions 页面手动运行 **R2S-OpenWrt**，可填 `version`（如 `25.12`、`2
 ```text
 YAOF-nanopi-r2s-<版本>-<日期>-ext4-sysupgrade.img.gz
 YAOF-nanopi-r2s-<版本>-<日期>-squashfs-sysupgrade.img.gz
+sha256sums.txt
 ```
+
+- **每次构建使用独立 tag**：`<OpenWrt版本>-<日期>`（如 `25.12.7-20261226`），tag 指向当次构建的 commit，左侧 `Source code` 与该次固件严格对应，不再出现多个日期文件堆在同一 tag 下或 Source code 偏旧的问题。同一天手动重跑会覆盖当天同名 Release 与旧 assets，并始终标记为 Latest。
+- Release 说明里包含 sha256 清单、缺包跳过情况；一般刷机选 `squashfs-sysupgrade`（支持恢复出厂与 failsafe）。
+
+> 历史遗留：旧的 `25.12.7` tag 下仍保留着早期多日期镜像，其 `Source code` 对应初始提交而非最新代码；请使用按日期新建的 Release，或仅取其中最新日期的镜像。
 
 ### 上游比对
 

@@ -8,15 +8,33 @@
 #   2. nameserver-policy 的 fakeip-filter_domain / trackerslist_domain 补上 rule-set: 前缀；
 #   3. 规则顺序调整为 DNS 服务 -> STUN/BT tracker -> UDP 443 拦截；
 #   4. 补充 doh.360.cn / dns.cloudflare.com 规则。
+# - 本轮进一步修复与调优：
+#   5. Anchor_OT 英国排除正则补上漏掉的 Scotland / Wales，避免英国节点混入「其他策略」；
+#   6. 地区 select 组去掉冗余 use/include-all 与测速字段，只保留 [XX自动, XX故转]；XX自动/XX故转
+#      改为默认聚合全部订阅 provider（主订阅/备订阅大组仍各自锁定自己的 provider）；
+#   7. 「自动选择」显式 include-all: true，真正覆盖 provider1 + provider2；
+#   8. sniffer.parse-pure-ip 预置为 true（enable: false 时不生效，开启 enable 即为折衷参数）；
+#   9. 策略组测速间隔由 600s 调为 1800s，减少重复探测对机场流量的消耗。
 # - 使用前请替换：
 #   * proxy-providers.provider1 / provider2 的 url 为你的订阅链接（或本地 provider 文件）；
 #   * external-controller 的 secret、mixed-port 的 authentication 为强口令；
 #   * 如你的 R2S WAN 口不是 eth0，请修改 interface-name。
 # - 策略组名称、规则集名称与本地规则保持一致；rule-providers 中 URL 可按需替换镜像。
+#   若首次启动报 rule-provider / geodata 下载失败（gh-proxy.com 失效或不可达），可将全文
+#   "https://gh-proxy.com/" 批量替换为当前可用的 GitHub 加速镜像（如 https://ghfast.top/ 等）。
 # ============================================================================
 
 # ====== 锚点区域 ======
 # === 订阅锚点 ===
+# proxy: DIRECT 表示直连拉订阅：实测其域名解析只走 dns.direct-nameserver（不经 nameserver），
+# 且若切到走代理拉取，订阅域名会交给代理服务端远端解析（天然免疫国内 DNS 污染）。
+# 若遇到「订阅域名被墙/污染 + 本地 path 无缓存」导致首次拉不下来，按顺序三选一（无需手动下载 yaml 文件）：
+#   1. 只是 DNS 污染（TCP 未被墙）：在下方 hosts: 里给订阅域名写上真实 IP，保持 proxy: DIRECT 零流量直连即可；
+#   2. 主订阅被墙、备订阅可直连：只给 provider1 单独加一行 proxy: 订阅拉取（覆盖锚点的 DIRECT），
+#      它会通过下面预置的「订阅拉取」组（纯 select 直取 provider2 节点）完成拉取，单向依赖不成环；
+#   3. 主备两个订阅域名同时被墙：在顶层 proxies: 写一个固定自建节点（如 ss:// / vmess:// 展开配置），
+#      把 proxy 改为该节点名即可（实测冷启动首次即成功，不依赖任何订阅就绪）。
+# 注意：proxy 指向策略组时请用 select 组，勿指向 url-test 组（实测 url-test 冷启动未完成首次测速时拉取会失败）。
 Anchor_PR:
   &Anchor_PR {
     type: http,
@@ -34,8 +52,12 @@ Anchor_PR:
       },
   }
 
-# === 出站锚点 ===
-# 默认代理
+# === 出站锚点（供策略组引用的候选列表模板）===
+# 这三个锚点本身不是具体策略组，而是被 proxy-groups 用 <<: *Anchor_XX 引用的模板：
+# 引用它的策略组会继承 type: select 和 proxies 候选列表（面板组名取各组自己的 name，select 默认选中列表第一项）。
+# 同步维护提醒：Anchor_PG / Anchor_OP / Anchor_LD 三份地区列表排序不同（YAML 不支持数组拼接），
+# 后续增删或改名地区策略组（如 XX策略）时，务必同时修改下面三个列表。
+# 默认代理候选列表：供「默认代理」组引用（默认首选：自动选择）
 Anchor_PG:
   &Anchor_PG {
     type: select,
@@ -52,12 +74,12 @@ Anchor_PG:
         英国策略,
         德国策略,
         其他策略,
-        Kitty,
-        Mcii,
+        主订阅,
+        备订阅,
         直接连接,
       ],
   }
-# 代理优先
+# 代理优先候选列表：供 ChatGPT / Claude / Google / Telegram / 漏网之鱼等 13 个海外业务与兜底组引用（默认首选：默认代理）
 Anchor_OP:
   &Anchor_OP {
     type: select,
@@ -75,11 +97,12 @@ Anchor_OP:
         英国策略,
         德国策略,
         其他策略,
-        Kitty,
-        Mcii,
+        主订阅,
+        备订阅,
         直接连接,
       ],
   }
+# 直连优先候选列表：供 OneDrive / Microsoft / Apple 服务组引用（默认首选：直接连接）
 Anchor_LD:
   &Anchor_LD {
     type: select,
@@ -98,18 +121,28 @@ Anchor_LD:
         英国策略,
         德国策略,
         其他策略,
-        Kitty,
-        Mcii,
+        主订阅,
+        备订阅,
       ],
   }
+# 纯直连候选列表模板：供「直接连接」组引用（DR = Direct，默认首选：DIRECT）。
+# 规则里统一写「直接连接」组而非直接写 DIRECT，便于日后需要时在面板临时改道；hidden: true 使其不在面板单独显示，不影响被规则和其他组引用。
 Anchor_DR: &Anchor_DR { type: select, proxies: [DIRECT], hidden: true }
 
 # ══ 策略锚点 ══
-Anchor_HS:
-  &Anchor_HS {
-    type: select,
+# 地区手动选择组：只放子组（XX自动 / XX故转），不带测速参数，也不额外平铺裸节点
+# 注：proxies 已显式列出子组且不含 DIRECT，故省略 exclude-type: "DIRECT"
+Anchor_HS: &Anchor_HS { type: select }
+
+# 故转 / 自动测速组：默认聚合所有 provider 中匹配地区 filter 的节点（靠前缀区分机场）；
+# 主订阅 / 备订阅专属组在各自定义里显式覆盖 use 与 include-all: false 即可只测本订阅。
+# 注意 hidden: true：用于在面板中折叠地区子组保持清爽；顶层面板需要直接可见的大组（主订阅/备订阅/自动选择等）
+# 若引用本锚点，必须显式覆盖 hidden: false，否则会在面板里隐身（不影响被其他组引用）。
+Anchor_FB:
+  &Anchor_FB {
+    type: fallback,
     url: "https://www.gstatic.com/generate_204",
-    interval: 600,
+    interval: 1800,
     lazy: true,
     empty-fallback: REJECT,
     timeout: 5000,
@@ -118,29 +151,13 @@ Anchor_HS:
     exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
     expected-status: 204,
     include-all: true,
-  }
-
-Anchor_FB:
-  &Anchor_FB {
-    type: fallback,
-    url: "https://www.gstatic.com/generate_204",
-    interval: 600,
-    lazy: true,
-    empty-fallback: REJECT,
-    timeout: 5000,
-    max-failed-times: 5,
-    exclude-type: "DIRECT",
-    exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
-    expected-status: 204,
-    use: ["provider1"],
-    include-all: false,
     hidden: true,
   }
 Anchor_UT:
   &Anchor_UT {
     type: url-test,
     url: "https://www.gstatic.com/generate_204",
-    interval: 600,
+    interval: 1800,
     tolerance: 50,
     lazy: true,
     empty-fallback: REJECT,
@@ -149,17 +166,16 @@ Anchor_UT:
     exclude-type: "DIRECT",
     exclude-filter: "(?i)(剩余|流量|重置|套餐|到期|官网|席位)",
     expected-status: 204,
-    use: ["provider1"],
-    include-all: false,
+    include-all: true,
     hidden: true,
   }
 # ══ 规则锚点 ══
-Anchor_DN_MRS:
-  &Anchor_DN_MRS { type: http, interval: 86400, behavior: domain, format: mrs }
-Anchor_IP_MRS:
-  &Anchor_IP_MRS { type: http, interval: 86400, behavior: ipcidr, format: mrs }
-Anchor_DN_YAML:
-  &Anchor_DN_YAML {
+Anchor_DOMAIN_MRS:
+  &Anchor_DOMAIN_MRS { type: http, interval: 86400, behavior: domain, format: mrs }
+Anchor_IPCID_MRS:
+  &Anchor_IPCID_MRS { type: http, interval: 86400, behavior: ipcidr, format: mrs }
+Anchor_DOMAIN_YAML:
+  &Anchor_DOMAIN_YAML {
     type: http,
     interval: 86400,
     behavior: domain,
@@ -205,27 +221,33 @@ Anchor_UK: &Anchor_UK "(?i)(英国|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|Great[ _-]
 Anchor_DE: &Anchor_DE "(?i)(德国|🇩🇪|\\bDE\\b|\\bGER\\b|Germany|Deutschland)"
 
 # 其他
-Anchor_OT: &Anchor_OT "^(?!.*(?i)(香港|🇭🇰|\\bHK\\b|Hong[ _-]?Kong|新加坡|🇸🇬|\\bSG\\b|Singapore|日本|🇯🇵|\\bJP\\b|Japan|日本国|韩国|🇰🇷|\\bKR\\b|South[ _-]?Korea|Korea|美国|🇺🇸|\\bUS\\b|USA|United[ _-]?States|America|台湾|🇹🇼|\\bTW\\b|Taiwan|中华民国|英国|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|Great[ _-]?Britain|United[ _-]?Kingdom|England|London|德国|🇩🇪|\\bDE\\b|\\bGER\\b|Germany|Deutschland|马来西亚|🇲🇾|\\bMY\\b|Malaysia)).*$"
+Anchor_OT: &Anchor_OT "^(?!.*(?i)(香港|🇭🇰|\\bHK\\b|Hong[ _-]?Kong|新加坡|🇸🇬|\\bSG\\b|Singapore|日本|🇯🇵|\\bJP\\b|Japan|日本国|韩国|🇰🇷|\\bKR\\b|South[ _-]?Korea|Korea|美国|🇺🇸|\\bUS\\b|USA|United[ _-]?States|America|台湾|🇹🇼|\\bTW\\b|Taiwan|中华民国|英国|🇬🇧|\\bUK\\b|\\bGB\\b|Britain|Great[ _-]?Britain|United[ _-]?Kingdom|England|Scotland|Wales|London|德国|🇩🇪|\\bDE\\b|\\bGER\\b|Germany|Deutschland|马来西亚|🇲🇾|\\bMY\\b|Malaysia)).*$"
 
-# 全部正常可用节点
-Anchor_AL: &Anchor_AL "^(?!.*(?i)(DIRECT|直接连接|群|邀请|返利|循环|官网|客服|网站|网址|获取|订阅|流量|到期|机场|下次|版本|官址|备用|过期|已用|联系|邮箱|工单|贩卖|通知|倒卖|防止|国内|地址|频道|无法|说明|使用|提示|特别|访问|支持|教程|关注|更新|作者|加入|USE|USED|TOTAL|EXPIRE|EMAIL|Panel|Channel|Author)).*$"
+# 全部正常可用节点（注意：前缀如 [主订阅] 会参与 filter 匹配，此处将过宽的「订阅」收紧为「订阅链接」以免误杀前缀节点）
+Anchor_AL: &Anchor_AL "^(?!.*(?i)(DIRECT|直接连接|群|邀请|返利|循环|官网|客服|网站|网址|获取|订阅链接|流量|到期|机场|下次|版本|官址|备用|过期|已用|联系|邮箱|工单|贩卖|通知|倒卖|防止|国内|地址|频道|无法|说明|使用|提示|特别|访问|支持|教程|关注|更新|作者|加入|USE|USED|TOTAL|EXPIRE|EMAIL|Panel|Channel|Author)).*$"
 
-# ====== 节点订阅 ======
+# ====== 节点订阅（主订阅 provider1 / 备订阅 provider2）======
 # 将 “订阅链接占位” 替换为所用机场订阅；订阅条数不够可新增，注意开头缩进，不同条数前方 “机场名” 不能重复。
+# 节点命名与双栈兼容说明：
+# - additional-prefix 会给节点加上 [主订阅] / [备订阅] 前缀，同时对应 proxy-groups 里的同名策略组。
+# - override.ip-version: ipv4-prefer 控制【连接代理服务器入口】的地址族偏好（不是限制落地目标）：
+#   国内宽带 IPv6 国际链路常存在绕路/丢包，节点 server 域名若同时有 A/AAAA，TCP 双栈并发解析优先走 IPv4
+#   连接节点入口、连不上自动回退 IPv6；纯 IPv6 入口的节点不受影响仍可连接。对只支持 IPv4 或支持双栈的
+#   落地节点都安全。若你希望连入口也优先走 IPv6，改为 ipv6-prefer 或默认 dual 即可。
 proxy-providers:
   provider1:
     {
       <<: *Anchor_PR,
       url: "订阅链接占位，请替换为你的订阅链接",
       path: ./proxy-providers/provider1.yaml,
-      override: { additional-prefix: "[Kitty] " },
+      override: { additional-prefix: "[主订阅] ", ip-version: ipv4-prefer },
     }
   provider2:
     {
       <<: *Anchor_PR,
       url: "订阅链接占位，请替换为你的订阅链接",
       path: ./proxy-providers/provider2.yaml,
-      override: { additional-prefix: "[Mcii] " },
+      override: { additional-prefix: "[备订阅] ", ip-version: ipv4-prefer },
     }
 
 # ====== 核心配置 ======
@@ -237,10 +259,12 @@ allow-lan: true
 
 bind-address: "*"
 
-# 模板默认放得较宽；建议收紧为 192.168.2.0/24、127.0.0.0/8、::1/128
+# 默认收紧为仅允许本机回环与 LAN 网段（192.168.2.0/24）连接代理端口；
+# 如确有其他网段设备直连代理需求再追加，不建议改回 0.0.0.0/0。
 lan-allowed-ips:
-  - 0.0.0.0/0
-  - "::/0"
+  - 127.0.0.0/8
+  - 192.168.2.0/24
+  - "::1/128"
 lan-disallowed-ips:
   - 192.168.1.0/24
   - fe80::/10
@@ -266,8 +290,10 @@ disable-keep-alive: false
 
 find-process-mode: "off"
 
+# 注意：lan-allowed-ips 白名单只限制代理端口，不保护 9090 控制面板；
+# 面板默认靠 OpenWrt 防火墙 WAN 入站拒绝保护，或改为 192.168.2.1:9090 仅监听 LAN
 external-controller: "0.0.0.0:9090"
-# 模板默认密钥，请修改；也可改为 192.168.2.1:9090 仅监听 LAN
+# 模板默认密钥，请修改为强口令
 secret: "123456789"
 external-ui: ui
 external-ui-name: zashboard
@@ -281,7 +307,9 @@ unified-delay: true
 
 tcp-concurrent: true
 
-# R2S 的 WAN 口；如实际不是 eth0 请修改
+# R2S 出口物理网卡：OpenWrt 官方对 R2S 默认定义 WAN 为原生千兆口 eth0、LAN 为 USB3 转接口 eth1（已核对官方 02_network）。
+# 此设置约束 DIRECT 直连出站的默认出口；tun.auto-detect-interface: true 也会自动探测出口作双保险。
+# 若你自定义交换过网口绑定，用 `ip route | grep default` 查看实际出口 dev 并同步修改此处。
 interface-name: eth0
 
 # routing-mark: 6666
@@ -302,27 +330,85 @@ etag-support: true
 
 # === 实验性内容配置 ===
 experimental:
-  quic-go-disable-gso: false
-  quic-go-disable-ecn: true
-  dialer-ip4p-convert: false
+  quic-go-disable-gso: false  # false=启用 UDP GSO 降低转发 CPU 开销（光猫拨号、R2S eth0 为普通 1500 MTU，GSO 分片无兼容问题）
+  quic-go-disable-ecn: true   # true=禁用 ECN（mihomo 源码默认即为 true；国内链路 ECN 支持不一，禁用可减少 QUIC 握手卡顿/丢包）
+  dialer-ip4p-convert: false  # 保持 false：开启会把 2001:0::/32（Teredo/IP4P 编码段）强转为 IPv4+端口，仅 natmap IP4P 用户才用
 
 # === TUN 配置 ===
 tun:
+  # ── 1. 基础与协议栈 ──
   enable: true
+  # 可用值：mips（默认，mihomo 自研 IP 协议栈）/ system（系统内核栈，最省 CPU）/ mixed（TCP 走 system、UDP 走 gvisor）/ gvisor
+  # 注：Wiki 与 docs/config.yaml 对 stack 默认值描述一致为 mips；若 CPU 占用高且 UDP/测速无异常，可对比试 system。
   stack: mips
-  # 可选：cubic（默认）/ reno / bbr / bbr3；仅 stack: mips 生效，管的是 mihomo 用户态
+  # TCP 拥塞控制算法：cubic（默认）/ reno / bbr / bbr3；仅 stack: mips 生效，管的是 mihomo 用户态
   # 协议栈与 LAN 客户端之间的连接（本地回程），不是内核 TCP 拥塞控制，与 SQM 无关。
   # R2S 家庭 LAN 保持默认 cubic 即可；Wi-Fi 回程/丢包明显时可试 bbr。
   # congestion-controller: bbr
-  auto-route: true
-  auto-redirect: true
-  auto-detect-interface: true
+  device: utun0              # TUN 网卡名（macOS 必须以 utun 开头；留空则系统自动命名）
+  # file-descriptor: 0       # 外部已打开的 TUN fd（Android VPNService 传入用；OpenWrt 切勿设为非 0）
+  # processors-per-channel: 1  # 默认即 1（用户态协议栈内部 channel 处理并发度，源码非公开参数，1 最省内存，适合 R2S 1GB RAM）
+
+  # ── 2. 路由接管与网段控制（Linux 路由器核心）──
+  auto-route: true           # 自动配置全局路由把流量导入 TUN
+  auto-redirect: true        # 仅 Linux，自动配置 nftables/iptables 重定向 TCP（需 auto-route: true；路由器场景推荐开启）
+  auto-detect-interface: true # 自动选择出口网卡；多出口（如同时跑 WireGuard/ZeroTier 做出口）时建议关闭并配合顶层 interface-name: eth0
+
+  # 【接口过滤：互斥，默认都不写 = 接管所有接口】
+  # ⚠️ R2S 切勿照抄 Wiki 示例的 include-interface: [eth0] 或 exclude-interface: [eth1]！
+  # R2S 的 LAN 是 eth1、WAN 是 eth0，局域网设备流量从 eth1 进来；若只包含 eth0 或排除 eth1，LAN 设备将全部无法进 TUN 代理。
+  # include-interface:
+  #   - eth1
+  # exclude-interface:
+  #   - eth1
+
+  # 【目标网段路由：route-address / route-exclude-address 为新写法，支持 v4/v6 混写】
+  # route-address：自定义路由进 TUN 的网段（留空默认 0.0.0.0/1 + 128.0.0.0/1 + ::/1 + 8000::/1 全局接管）
+  # route-address:
+  #   - 0.0.0.0/1
+  #   - 128.0.0.0/1
+  #   - "::/1"
+  #   - "8000::/1"
+  route-exclude-address:     # 匹配网段绕过 TUN 直连（已覆盖 R2S LAN 192.168.2.0/24 和光猫/WAN 192.168.1.0/24，防访问光猫被吸进 TUN）
+    - 192.168.0.0/16
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - fc00::/7
+    - fe80::/10
+
+  # 【规则集级路由：仅 Linux + nftables，且需 auto-route 和 auto-redirect 均开启】
+  # route-address-set：只把指定 ipcidr 规则集的目标 IP 放进 TUN（不在集合内的绕过 TUN）
+  # route-exclude-address-set：把指定 ipcidr 规则集的目标 IP 在 nftables 层直接绕过 TUN，减少 mihomo 连接数与 R2S CPU 占用。
+  # ⚠️ 两个重要约束（源码核实）：
+  #   1. 引用的名字必须存在于 rule-providers 且可提取 IP CIDR（如 cn_ip 为 ipcidr/mrs），否则报 rule-set not found 启动失败；
+  #   2. 只要 route-address-set 或 route-exclude-address-set 任一非空，就会触发 AutoRedirectMarkMode 并占用全局路由标记，
+  #      此时严禁再设置顶层全局 routing-mark（模板已注释），否则启动报 not allowed setting global routing-mark when working with autoRedirectMarkMode。
+  # route-address-set:
+  #   - proxy_ip
+  route-exclude-address-set:
+    - cn_ip
+
+  # 【旧写法（官方标记即将废弃）：源码虽仍兼容合并进新写法，但请勿与新写法重复混用】
+  # inet4-route-address: [0.0.0.0/1, 128.0.0.0/1]
+  # inet6-route-address: ["::/1", "8000::/1"]
+  # inet4-route-exclude-address: [192.168.0.0/16]
+  # inet6-route-exclude-address: [fc00::/7]
+
+  # 【iproute2 / nftables 底层索引与标记（仅 Linux；默认一般不冲突，与 ZeroTier/WireGuard 自定义 ip rule 冲突时再改）】
+  # iproute2-table-index: 2022                             # auto-route 路由表索引，默认 2022
+  # iproute2-rule-index: 9000                              # auto-route ip rule 起始索引，默认 9000
+  # auto-redirect-iproute2-fallback-rule-index: 32768      # auto-redirect 回退规则索引，默认 32768（Wiki 漏写）
+  # auto-redirect-input-mark: 8227                         # 入站标记，默认 0x2023（=8227）（Wiki 漏写，随意改错会导致回环）
+  # auto-redirect-output-mark: 8228                        # 出站标记，默认 0x2024（=8228）（Wiki 漏写）
+  # loopback-address: [198.18.0.1]                         # 回环到 TUN 的地址列表（特殊内网回环场景用，一般无需配置；Wiki 漏写）
+
+  # ── 3. DNS 与防泄漏 ──
+  # dns-mode 可用值：disabled（不设系统 DNS）/ native（把 TUN 地址设为系统 DNS）/ hijack（在 native 基础上拦截其他网卡 53 端口流量）
+  # Linux 下 hijack 需 auto-redirect: true（已开启）；留空则保持旧行为（auto-route 开启时默认 hijack）。
   dns-mode: hijack
-  dns-hijack:
+  dns-hijack:                # 源码中 any 会替换为 0.0.0.0 且忽略协议前缀，下列两条等效重复；unspecified 地址仅按目的端口 53 匹配，单条 any:53 即同时劫持 IPv4/IPv6 的 UDP+TCP 53（兜住硬编码 8.8.8.8 或 IPv6 DNS 的终端）
     - any:53
     - tcp://any:53
-  device: utun0
-  mtu: 9000
   # 路由器 + LAN 场景保持 false：Linux 下 strict-route 只对 TUN 未配置的地址族下发
   # unreachable/reject 规则。mihomo 启动时若系统尚无全局 IPv6 地址（如 Nikki 早于
   # WAN6 获取前缀启动，verifyIP6() 失败），会清空 inet6-address 使 TUN 仅 IPv4；
@@ -330,46 +416,71 @@ tun:
   # （含 DHCPv6-PD、RA、LAN 转发），导致 LAN 设备无法获取 IPv6 前缀/地址。
   # auto-route + auto-redirect 已能满足路由与防泄漏，无需 strict-route。
   strict-route: false
-  gso: true
-  gso-max-size: 65536
-  inet6-address: [fdfe:dcba:9876::1/126]
-  udp-timeout: 300
+
+  # ── 4. 地址与性能参数 ──
+  # 注意：TUN 的 IPv4 地址由 dns.fake-ip-range 自动派生（当前 198.18.0.0/15 → 198.18.0.1/30），
+  # 源码中 inet4-address 已被注释废弃，手动写 inet4-address 不生效，请勿添加。
+  inet6-address: [fdfe:dcba:9876::1/126] # 需顶层 ipv6: true（已开启）；Nikki 已配 SKIP_SYSTEM_IPV6_CHECK=1 防 WAN6 未就绪时被清空
+  mtu: 9000                  # TUN 虚拟网卡 MTU，默认 9000；由 mihomo/GSO 负责向物理 1500/PPPoE 链路分片，一般无需改小
+  gso: true                  # 通用分段卸载（仅 Linux），开启可显著降低高速转发 CPU 开销
+  gso-max-size: 65536        # GSO 数据块最大长度，默认 65536
+  udp-timeout: 300           # UDP NAT 会话过期时间（秒），默认 300
+  icmp-timeout: 10           # ICMP 会话超时时间（秒），源码默认 10 秒（Wiki 漏写此参数）
+  disable-icmp-forwarding: false # 默认 false；设为 true 可防特定 ICMP 回环问题，但 ping 延迟将不再反映真实链路延迟
+  # 默认 false 最省 CPU；若需 BT/PT 下载或 Xbox/PS/Switch 游戏改善 NAT 类型可改 true
   endpoint-independent-nat: false
-  # cn_ip 目标在 nftables 层绕过 TUN，减少 mihomo 连接数；
-  # 引用 rule-providers 中的规则集名（behavior: ipcidr），不是手动创建的 nft set
-  route-exclude-address-set:
-    - cn_ip
-  route-exclude-address:
-    - 192.168.0.0/16
-    - 10.0.0.0/8
-    - 172.16.0.0/12
-    - fc00::/7
-    - fe80::/10
+
+  # ── 5. 端口过滤（源码 RawTun 支持，Wiki 未列出；默认全部注释关闭）──
+  # 作用：按端口让流量绕过 TUN。注意是「按端口一刀切」，例如 exclude-dst-port: [22] 会让所有外网 SSH 连接都不走 TUN。
+  # exclude-src-port: [12345]          # 源端口列表（uint16）
+  # exclude-src-port-range: ["60000:60010"] # 源端口范围列表（"起始:结束" 字符串）
+  # exclude-dst-port: [22]             # 目的端口列表（uint16）
+  # exclude-dst-port-range: ["8000:9000"]  # 目的端口范围列表
+
+  # ── 6. UID / MAC 过滤（仅 Linux，需 auto-route；MAC 过滤另需 auto-redirect）──
+  # include-* 与 exclude-* 互斥，不要同时取消注释；OpenWrt 路由器默认都不限制即可。
+  # include-uid: [0]
+  # include-uid-range: ["1000:9999"]   # 范围写法为 "起始:结束" 字符串，避免被 YAML 误解析为数字 1000
+  # exclude-uid: [1000]
+  # exclude-uid-range: ["1000:9999"]
+  # MAC 过滤结合你的 ARP 绑定很实用：想让某台固定 IP/MAC 的设备（如电视、游戏机）彻底直连不走代理，填进 exclude-mac-address 即可：
+  # include-mac-address: ["00:11:22:33:44:55"]
+  # exclude-mac-address: ["00:11:22:33:44:66"]
+
+  # ── 7. 其他平台专用参数（OpenWrt/Linux 下不生效，仅为参数完整性列出，保持注释）──
+  # 【仅 Android，需 auto-route】include-android-user: [0]、include-package: [com.android.chrome]、exclude-package: [com.android.captiveportallogin]
+  # 【仅 macOS】recvmsgx（默认 true）/ sendmsgx（默认 false，源码注释开启后多线程下载可能导致内核冻结），Linux 下忽略。
 
 # ══ 嗅探功能（fake-ip 模式下可选，默认关闭以节省 R2S CPU）══
 # fake-ip 域名已带域名，不依赖嗅探；关闭嗅探后：
 # - fake-ip 域名仍正常按域名规则分流；
-# - fake-ip-filter 中 real-ip 的域名（cn_domain / direct-domain 等）只能按 IP/GEOIP 规则匹配。
-# 如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，可把 enable 改为 true，
-# 并采用下面的折衷参数（parse-pure-ip: true、override-destination: false，仅 HTTP override）：
-# - parse-pure-ip: true 写入 SniffHost 供规则匹配（RuleHost 优先取 SniffHost）；
-# - override-destination: false 不替换目标、不重新解析，避免 CDN 重解析掉速；
-# - skip-domain 只接受域名通配（不能写规则语法），且尽量小。
+# - fake-ip-filter 中 real-ip 的域名（如 cn_domain）：经 mihomo DNS 应答时 withMapping 会按 TTL 缓存「真实 IP→域名」供 TUN 反查 Host（多数仍能命中域名规则）；
+#   仅当 TTL 过期/LRU 淘汰、共享 CDN IP 被后查的其他域名覆盖、或客户端自建 DoH 绕过 mihomo DNS 时 Host 才为空，退回按 IP/GEOIP 规则匹配。
+# 下面已预置方案 A 参数（默认 enable: false 完全不生效；需要时把 enable 改为 true 即可）：
+# - force-dns-mapping: false：已带 fake-ip 域名的连接绝不二次嗅探（既不耗 CPU，也不会因下方 override=true 被重解析 CDN IP）；
+# - parse-pure-ip: true：只对无域名的纯 IP 连接做嗅探，结果写入 SniffHost 供规则匹配（RuleHost 优先取 SniffHost）；
+# - override-destination: true：嗅探成功后把 Host 替换为域名并清空 DstIP（代理出站 metadata.String() 只取 Host/DstIP，不取 SniffHost）：
+#   1) 走代理时发给落地服务器的是域名而非纯 IP 字面量，由服务端按自身能力远端解析（查出 A 记录走 IPv4），IPv4-only 落地也能访问纯 IPv6 目标；
+#   2) 代价是若该纯 IP 连接最终走 DIRECT，路由器需重新解析一次该域名（多一次本地 DNS 查询，极少数 CDN 可能换到不同节点 IP）。
+# 【双栈网络开启建议】若局域网设备开了浏览器自带安全 DNS（DoH）绕过路由器 DNS 拿到真实海外 IPv6，
+# 开启 enable: true 后，TLS/QUIC 嗅探出 SNI 即可交由代理服务端远端解析域名。
+# skip-domain 只接受域名通配（不能写规则语法），且尽量小。
 sniffer:
   enable: false
   force-dns-mapping: false
-  parse-pure-ip: false
-  override-destination: false
+  parse-pure-ip: true
+  override-destination: true
   sniff:
     HTTP:
-      ports: [80, 8080-8880]
-      override-destination: true
+      # 8080-8880 特意剔除 8443，避免与下方 TLS 的 8443 端口重叠（防止同一端口混用两种协议的 override 策略）
+      ports: [80, 8080-8442, 8444-8880]
     TLS:
       ports: [443, 8443]
     QUIC:
       ports: [443, 8443]
-  force-domain:
-    - +.v2ex.com
+  # 已带域名的连接默认不再强制嗅探（保持空列表）；仅特殊场景（如强制还原某域名真实 SNI）才按域名通配添加：
+  # force-domain:
+  #   - +.v2ex.com
   skip-domain:
     - '+.mijia.cloud'
     - '+.lan'
@@ -387,21 +498,36 @@ hosts:
   # doh.pub: [1.12.12.12, 120.53.53.53]
   # dns.google: [8.8.8.8, 8.8.4.4, 2001:4860:4860::8888, 2001:4860:4860::8844]
   # dns.quad9.net: [9.9.9.11, 149.112.112.11, 2620:fe::11, 2620:fe::fe:11]
+  # 订阅域名若仅被 DNS 污染（直连拉取报 resolve failed / 超时），查出真实 A 记录后取消注释钉死 IP，保持 proxy: DIRECT：
+  # "你的订阅域名1.com": [真实IP1, 真实IP2]
 
 # ══ DNS 配置 ══
 dns:
   enable: true
+  # 缓存淘汰算法：arc（自适应淘汰，当前选用）/ lru（最近最少使用，源码默认）；配合 cache-max-size 限制内存占用
   cache-algorithm: arc
+  cache-max-size: 4096       # DNS 缓存最大条目数，默认即 4096（源码默认，显式写出方便查阅）；R2S 内存足够，不建议无限调大
+  # 是否优先用 HTTP/3 建 DoH 连接（默认 false）；与下方 respect-rules: true 官方强烈不建议同时开启（文档明确要求），故保持 false
   prefer-h3: false
-  use-hosts: true
-  use-system-hosts: true
+  use-hosts: true            # 使用顶层 hosts: 中的自定义映射（默认 true）
+  use-system-hosts: true     # 读取系统 /etc/hosts（默认 true）
+  # DNS 连接（nameserver / fallback / nameserver-policy 指向的上游）是否遵守路由 rules 走代理；开启后必须配置非空 proxy-server-nameserver（下方已配）。
+  # 注意：走代理解析的境外 DoH 在启动早期若代理节点尚未就绪会稍慢，但节点域名本身由 proxy-server-nameserver 直连国内 DoH 解析，不会死锁。
   respect-rules: true
-  listen: "0.0.0.0:1053"
-  ipv6: true
+  listen: "0.0.0.0:1053"     # mihomo DNS 监听地址（UDP+TCP）：供 dnsmasq 转发 127.0.0.1#1053 与 TUN dns-hijack 内部模块使用
+  ipv6: true                 # 是否解析 IPv6（true 返回 AAAA；false 对 AAAA 直接回空结果）
+  # 双栈内部并发解析时，拿到 A 记录后最多等待 AAAA 结果的时间（单位：毫秒 ms，不是秒！源码默认 100ms）。
+  # 仅作用于 mihomo 内部拨号/出站解析域名目标的双栈并发（如 direct-nameserver 解析直连域名、proxy-server-nameserver 解析节点域名），
+  # 不影响 fake-ip 模式下客户端 AAAA 查询直接返回 fake-ip6 的瞬时响应。双栈宽带设 300ms 可减少因 AAAA 稍慢就丢弃 IPv6 结果的情况。
+  ipv6-timeout: 300
+  # 自举 DNS（解析 nameserver/fallback 中 DoH/DoT 服务器自身的域名）：
+  # 1) 主机部分必须为纯 IP（官方硬性校验，写域名会报错）；DoH 自举只走这里，不走 nameserver-policy、也不走 hosts: 映射（防循环自举）；
+  # 2) 已实测两条纯 IP 加密 DNS 的证书均包含对应 IP SAN（tls://1.12.12.12:853 同为官方 docs/config.yaml 示例写法）：
+  #    全走 TLS 加密可防止运营商劫持 UDP 53 篡改 DoH 服务器域名解析。不要混入 223.5.5.5 等 UDP 明文项（并发竞速假 IP 先到先赢，会抵消加密防污染效果）。
   default-nameserver:
-    - 223.5.5.5
-    - 223.6.6.6
-  enhanced-mode: fake-ip
+    - https://223.5.5.5/dns-query  # 阿里 DoH 纯 IP 形式（443 TCP）
+    - tls://1.12.12.12:853         # 腾讯 DNSPod DoT 纯 IP 形式（853 端口，备用运营商）
+  enhanced-mode: fake-ip     # DNS 增强模式：fake-ip（当前）/ redir-host
   fake-ip-range: 198.18.0.0/15
   # 公网基准测试段，避免浏览器把 fake-ip 判为局域网地址
   fake-ip-range6: 2001:2::/48
@@ -450,7 +576,8 @@ dns:
     - RULE-SET,speedtest_domain,fake-ip
 
     # ==================== 通用域名分流 ====================
-    - RULE-SET,direct-domain,real-ip
+    # direct-domain 用 fake-ip（而非 real-ip）：fake-ip 池为一对一稳定映射，不受 withMapping 共享 CDN IP 覆盖或 TTL 过期导致 Host 丢失的影响，确保其直连域名规则稳定命中（不反掉进漏网之鱼）
+    - RULE-SET,direct-domain,fake-ip
     - RULE-SET,proxy-domain,fake-ip
     - RULE-SET,jp-domain,fake-ip
     - RULE-SET,geolocation-!cn,fake-ip
@@ -460,7 +587,8 @@ dns:
     # ==================== 最终兜底 ====================
     - MATCH,fake-ip
 
-  fake-ip-ttl: 1
+  fake-ip-ttl: 1             # fake-ip 响应的 TTL（官方建议保持 1 不要改）
+  fake-ip-disable-mapping: false # 默认 false！设为 true 会关闭「fake-ip → 原域名」反向映射表，导致 TUN 收到假 IP 后无法还原域名，切勿开启
   nameserver-policy:
     "rule-set:private_domain": *Anchor_Direct_DNS
     "+.gh-proxy.com": *Anchor_Direct_DNS
@@ -471,7 +599,11 @@ dns:
     "dns.google": *Anchor_Proxy_DNS
     "dns.cloudflare.com": *Anchor_Proxy_DNS
     "dns.quad9.net": *Anchor_Proxy_DNS
-    # STUN 等需要真实 IP 的域名：走直连 DNS 确保返回真实 IP（必须带 rule-set: 前缀）
+    # 注：以上 dns.google / dns.cloudflare.com / dns.quad9.net 三行仅对「局域网客户端查询这些 DoH 域名」生效；
+    # mihomo 自己连接 DoH 服务器时的域名自举仍只走上方 default-nameserver（源码机制）。
+    # STUN 与 BT tracker 域名（「返回真实 IP」由上方 fake-ip-filter 的 real-ip 决定，本策略指定用国内 DoH 查询该真实 IP）：
+    # nameserver-policy 按书写顺序先匹配先赢，下方 rule-set 行须保持在 geolocation-!cn / cn_domain 上方，避免重叠域名被海外集抢走（引用规则集须带 rule-set: 前缀）；
+    # 个别 tracker 若日后被国内 DoH 污染/屏蔽，可在本行上方紧邻加具体域名键（如 "+.某tracker域名": *Anchor_Proxy_DNS，位于下方 rule-set:trackerslist_domain 之前先命中）覆盖走境外解析
     "rule-set:fakeip-filter_domain": *Anchor_Direct_DNS
     "rule-set:trackerslist_domain": *Anchor_Direct_DNS
     "+.services.googleapis.cn": *Anchor_Proxy_DNS
@@ -496,10 +628,29 @@ dns:
     "rule-set:jp-domain": *Anchor_Proxy_DNS
     "rule-set:geolocation-!cn": *Anchor_Proxy_DNS
     "rule-set:cn_domain": *Anchor_Direct_DNS
-  nameserver: *Anchor_Proxy_DNS
-  proxy-server-nameserver: *Anchor_Direct_DNS
-  direct-nameserver: *Anchor_Direct_DNS
-  direct-nameserver-follow-policy: false
+  nameserver: *Anchor_Proxy_DNS # 默认域名解析上游（未命中 nameserver-policy 时走这里，支持 UDP/TCP/DoT/DoH/DoQ）
+  # 上游可用 '#' 附加参数（如 'https://dns.alidns.com/dns-query#disable-qtype-65=true'，多个参数用 & 连接）做精细控制，一般无需改锚点：
+  # - 'disable-qtype-65=true'：屏蔽发往该上游的 HTTPS(TYPE65) 查询（fake-ip 域名的 TYPE65 在 mihomo 本地已直接回空、根本不发往上游；此参数只对 real-ip 域名等真正请求上游的场景起作用）；
+  # - 'disable-ipv6=true'：丢弃该上游 AAAA 结果；'ecs=...' / 'ecs-override=true'：指定 EDNS 子网。
+  proxy-server-nameserver: *Anchor_Direct_DNS # 专用于解析代理节点 server 域名（直连国内 DoH 解析入口快且准；respect-rules: true 的前置依赖）
+  # 仅对「代理节点域名」生效的精细策略（仅当 proxy-server-nameserver 非空时有效，否则源码报错启动失败）：
+  # 若个别节点入口域名被国内 DNS 污染拿到假 IP 连不上节点，取消注释并换成该节点域名后缀走境外代理解析：
+  # proxy-server-nameserver-policy:
+  #   "+.被污染的节点域名.com": *Anchor_Proxy_DNS
+
+  direct-nameserver: *Anchor_Direct_DNS # 专用于 DIRECT 直连出站目标域名的解析服务器（不填则遵循 nameserver-policy/nameserver）
+  direct-nameserver-follow-policy: false # false（默认）：直连域名解析只用 direct-nameserver 不查 nameserver-policy；实测 proxy: DIRECT 拉订阅也受此控制
+
+  # ── 以下为 legacy fallback 与特殊参数（当前 nameserver-policy 精准分流已取代 fallback 作用，默认注释关闭；启用 fallback 才会触发）──
+  # fallback:                  # 后备境外 DNS：仅当 nameserver 结果被 fallback-filter 判定异常时采用
+  #   - tls://1.1.1.1
+  # fallback-filter:           # 配置 fallback 后默认 geoip=true、geoip-code=CN（其中 geosite 子项已废弃，建议用 nameserver-policy 替代）
+  #   geoip: true
+  #   geoip-code: CN
+  #   ipcidr: ["240.0.0.0/4", "0.0.0.0/32", "127.0.0.1/32", "100.64.0.0/10"]
+  #   domain: ["+.google.com"]
+  # fallback-lazy-query: false # 仅 fallback 生效：true 时先判断 nameserver 结果是否满足 fallback-filter 再决定要不要查 fallback
+  # listen-routing-mark: 0     # 给本机 DNS 监听 socket 打 SO_MARK 路由标记（仅特定 TPROXY/多路由表方案需要，普通 TUN 路由器勿设，默认 0）
 
 # ══ 服务组 ══
 proxy-groups:
@@ -587,6 +738,16 @@ proxy-groups:
       name: 漏网之鱼,
       <<: *Anchor_OP,
       icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/MATCH.png,
+    }
+  # 纯 IPv6 字面量目标专用出口组（承接 rules 中 cn_ip 之后的 IP-CIDR6 兜底）。
+  # 为什么单独设组：普通 url-test 用域名测速，测不出节点是否支持【连接 IPv6 目标】！
+  # 当目标是没有域名的纯 IPv6 地址时，IPv4-only 落地节点无法连接；域名透传（fake-ip / sniffer）时无此限制。
+  # 默认跟随「默认代理」；若遇到纯 IPv6 连接超时，把本组手动切到确认支持 IPv6 落地的双栈节点（或直连）。
+  - {
+      name: IPv6 出口,
+      type: select,
+      proxies: [默认代理, 主订阅, 备订阅, 自动选择, 直接连接],
+      icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
     }
   - {
       name: 直接连接,
@@ -804,9 +965,9 @@ proxy-groups:
       filter: *Anchor_OT,
       icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Other.png,
     }
-  # 机场订阅一
+  # 主订阅专属自动组（仅 provider1）
   - {
-      name: Kitty,
+      name: 主订阅,
       <<: *Anchor_UT,
       filter: *Anchor_AL,
       use: [provider1],
@@ -814,9 +975,9 @@ proxy-groups:
       hidden: false,
       icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
     }
-  # 机场订阅二
+  # 备订阅专属自动组（仅 provider2）
   - {
-      name: Mcii,
+      name: 备订阅,
       <<: *Anchor_UT,
       filter: *Anchor_AL,
       use: [provider2],
@@ -824,13 +985,25 @@ proxy-groups:
       hidden: false,
       icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
     }
-  # 自动选择（全部节点）
+  # 自动选择（全部机场节点：聚合 provider1 + provider2）
   - {
       name: 自动选择,
       <<: *Anchor_UT,
       filter: *Anchor_AL,
+      include-all: true,
       hidden: false,
       icon: https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/icons/Global.png,
+    }
+  # 订阅拉取兜底组：专供 proxy-providers 的 proxy 字段在「直连拉订阅失败」时引用（平时 hidden 隐藏，勿当日常翻墙组用）。
+  # 用纯 select 直取 provider2 真实节点（不经 url-test，避免冷启动未完成测速导致拉取失败）。
+  # 默认给 provider1 兜底（在 provider1 里写 proxy: 订阅拉取 即可）；若要给 provider2 兜底，
+  # 把 use 改为 ["provider1"] 并只给 provider2 配 proxy: 订阅拉取——切勿让两条 provider 同时走本组，以免双向互等。
+  - {
+      name: 订阅拉取,
+      type: select,
+      use: ["provider2"],
+      include-all: false,
+      hidden: true,
     }
 
 rules:
@@ -860,7 +1033,8 @@ rules:
 
   # ==================== UDP 443 拦截 ====================
   # 非中国域名且非中国 IP，拦截 QUIC / HTTP3（强制回退 TCP）
-  - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip)))),REJECT
+  # cn_ip 必须带 no-resolve：fake-ip 连接已被清空 DstIP，不加会对每个境外域名先做一次本机真实 DNS 解析（拖慢秒拒甚至因污染 IP 漏拦）；带 no-resolve 后纯 IP 连接仍按已有真实 DstIP 准确放行
+  - AND,((NETWORK,udp),(DST-PORT,443),(NOT,((RULE-SET,cn_domain))),(NOT,((RULE-SET,cn_ip,no-resolve)))),REJECT
 
   # ==================== Google 相关服务 ====================
   - DOMAIN-SUFFIX,services.googleapis.cn,默认代理
@@ -900,134 +1074,135 @@ rules:
   - RULE-SET,twitter_ip,Twitter(X),no-resolve
   - RULE-SET,cn_ip,直接连接,no-resolve
 
+  # ==================== 纯 IPv6 字面量兜底 ====================
+  # 国内 IPv6 已在上面 cn_ip 直连；走到这里的纯 IPv6 非国内目标（未还原出域名时）单独交给「IPv6 出口」组，
+  # 避免掉进 MATCH 随机选中的 IPv4-only 落地节点导致连接 IPv6 字面量失败。开启 sniffer 后多数此类连接会在前面域名规则命中。
+  - IP-CIDR6,::/0,IPv6 出口,no-resolve
+
   # ==================== 最终兜底 ====================
   - MATCH,漏网之鱼
-
-  # ==================== 可选规则 ====================
-  # 仅在确需拦截境外 DNS over TLS（DoT）时启用；启用会阻断手机私人 DNS，谨慎
-  # - AND,((DST-PORT,853),(NOT,((RULE-SET,cn_ip)))),REJECT
 
 rule-providers:
   # 来自 DustinWin 规则（STUN 等需真实 IP 的域名、BT 公共 tracker）
   fakeip-filter_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/fakeip-filter.mrs",
-      path: ./ruleset/fakeip-filter_domain.mrs,
+      path: ./rule-providers/fakeip-filter_domain.mrs,
     }
   trackerslist_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://github.com/DustinWin/ruleset_geodata/releases/download/mihomo-ruleset/trackerslist.mrs",
-      path: ./ruleset/trackerslist_domain.mrs,
+      path: ./rule-providers/trackerslist_domain.mrs,
     }
 
   # ══ 域名规则 ══
   private_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/private.mrs",
       path: ./rule-providers/private_domain.mrs,
     }
   openai_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/openai.mrs",
       path: ./rule-providers/openai_domain.mrs,
     }
   anthropic_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/anthropic.mrs",
       path: ./rule-providers/anthropic_domain.mrs,
     }
   google-gemini_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/google-gemini.mrs",
       path: ./rule-providers/google-gemini_domain.mrs,
     }
   youtube_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/youtube.mrs",
       path: ./rule-providers/youtube_domain.mrs,
     }
   google_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/google.mrs",
       path: ./rule-providers/google_domain.mrs,
     }
   github_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/github.mrs",
       path: ./rule-providers/github_domain.mrs,
     }
   bing_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/bing.mrs",
       path: ./rule-providers/bing_domain.mrs,
     }
   onedrive_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/onedrive.mrs",
       path: ./rule-providers/onedrive_domain.mrs,
     }
   microsoft_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/microsoft.mrs",
       path: ./rule-providers/microsoft_domain.mrs,
     }
   apple_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/apple.mrs",
       path: ./rule-providers/apple_domain.mrs,
     }
   tiktok_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/tiktok.mrs",
       path: ./rule-providers/tiktok_domain.mrs,
     }
   twitter_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/twitter.mrs",
       path: ./rule-providers/twitter_domain.mrs,
     }
   telegram_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/telegram.mrs",
       path: ./rule-providers/telegram_domain.mrs,
     }
   spotify_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/spotify.mrs",
       path: ./rule-providers/spotify_domain.mrs,
     }
   speedtest_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/category-speedtest.mrs",
       path: ./rule-providers/speedtest_domain.mrs,
     }
   geolocation-!cn:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/geolocation-!cn.mrs",
       path: ./rule-providers/geolocation-!cn.mrs,
     }
   cn_domain:
     {
-      <<: *Anchor_DN_MRS,
+      <<: *Anchor_DOMAIN_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geosite/cn.mrs",
       path: ./rule-providers/cn_domain.mrs,
     }
@@ -1035,31 +1210,31 @@ rule-providers:
   # ══ IP 规则 ══
   private_ip:
     {
-      <<: *Anchor_IP_MRS,
+      <<: *Anchor_IPCID_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/private.mrs",
       path: ./rule-providers/private_ip.mrs,
     }
   google_ip:
     {
-      <<: *Anchor_IP_MRS,
+      <<: *Anchor_IPCID_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/google.mrs",
       path: ./rule-providers/google_ip.mrs,
     }
   telegram_ip:
     {
-      <<: *Anchor_IP_MRS,
+      <<: *Anchor_IPCID_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/telegram.mrs",
       path: ./rule-providers/telegram_ip.mrs,
     }
   twitter_ip:
     {
-      <<: *Anchor_IP_MRS,
+      <<: *Anchor_IPCID_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/twitter.mrs",
       path: ./rule-providers/twitter_ip.mrs,
     }
   cn_ip:
     {
-      <<: *Anchor_IP_MRS,
+      <<: *Anchor_IPCID_MRS,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/geoip/cn.mrs",
       path: ./rule-providers/cn_ip.mrs,
     }
@@ -1067,19 +1242,19 @@ rule-providers:
   # 来自 jsbianxiang 规则
   direct-domain:
     {
-      <<: *Anchor_DN_YAML,
+      <<: *Anchor_DOMAIN_YAML,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/direct-domain.yaml",
-      path: ./ruleset/direct-domain.yaml,
+      path: ./rule-providers/direct-domain.yaml,
     }
   proxy-domain:
     {
-      <<: *Anchor_DN_YAML,
+      <<: *Anchor_DOMAIN_YAML,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/proxy-domain.yaml",
-      path: ./ruleset/proxy-domain.yaml,
+      path: ./rule-providers/proxy-domain.yaml,
     }
   jp-domain:
     {
-      <<: *Anchor_DN_YAML,
+      <<: *Anchor_DOMAIN_YAML,
       url: "https://gh-proxy.com/https://raw.githubusercontent.com/jsbianxiang/myrule/refs/heads/meta/rule/domain/jp-domain.yaml",
-      path: ./ruleset/jp-domain.yaml,
+      path: ./rule-providers/jp-domain.yaml,
     }

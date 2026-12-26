@@ -1,0 +1,251 @@
+#!/bin/sh
+# yaof-nikki-setup: Nikki (core-only) + dnsmasq forward setup / safe rollback for YAOF-R2S.
+#
+# Why not run this automatically on first boot?
+#   Until a valid subscription/profile with proxy nodes is provided, forwarding all dnsmasq
+#   traffic to mihomo would break DNS and prevent fetching subscriptions. Keeping stock
+#   direct internet on first boot is safer; run this once after placing your config.
+#
+# Safety design:
+#   - Nikki is started FIRST and we wait until port 1053 is actually listening.
+#   - dnsmasq is switched to 127.0.0.1#1053 ONLY after mihomo's DNS is confirmed up.
+#   - If startup or verification fails, dnsmasq stays (or is restored) on normal DNS.
+#   - `--disable` restores stock dnsmasq DNS and disables Nikki at any time.
+
+PROFILES_DIR="/etc/nikki/profiles"
+SUBSCRIPTIONS_DIR="/etc/nikki/subscriptions"
+CORE_LOG="/var/log/nikki/core.log"
+WAIT_SECONDS=30
+
+usage() {
+	cat <<EOF
+Usage:
+  yaof-nikki-setup --enable [profile]   Configure core-only mode + dnsmasq forward
+  yaof-nikki-setup --disable            Stop Nikki and restore default dnsmasq DNS
+  yaof-nikki-setup --status             Show current Nikki / dnsmasq state (default)
+
+Arguments for --enable:
+  profile   Optional. One of:
+              <name>.yaml        file in ${PROFILES_DIR}/
+              file:<name>.yaml   same as above
+              subscription:<id>  Nikki UCI subscription section (must be cached locally)
+            Omit to use the profile currently selected in Nikki UCI (nikki.config.profile).
+
+Examples:
+  yaof-nikki-setup --enable my-config.yaml
+  yaof-nikki-setup --disable
+EOF
+}
+
+get_uci() {
+	uci -q get "$1" 2>/dev/null || true
+}
+
+port_1053_listening() {
+	# busybox netstat: local address is column 4; match :1053 at end of address
+	netstat -lnu 2>/dev/null | awk '$4 ~ /:1053$/ { found=1 } END { exit !found }'
+}
+
+show_status() {
+	echo "=== Nikki UCI ==="
+	for k in enabled core_only profile start_delay test_profile; do
+		echo "  nikki.config.$k = $(get_uci "nikki.config.$k")"
+	done
+	echo "  nikki.procd.env_skip_system_ipv6_check = $(get_uci nikki.procd.env_skip_system_ipv6_check)"
+	echo "=== dnsmasq UCI ==="
+	echo "  noresolv = $(get_uci 'dhcp.@dnsmasq[0].noresolv')"
+	echo "  server   = $(get_uci 'dhcp.@dnsmasq[0].server')"
+	echo "=== Runtime ==="
+	if port_1053_listening; then
+		echo "  UDP :1053 -> LISTENING"
+	else
+		echo "  UDP :1053 -> NOT listening"
+	fi
+	if [ -f /etc/init.d/nikki ]; then
+		echo "  nikki service running: $(/etc/init.d/nikki running >/dev/null 2>&1 && echo yes || echo no)"
+	fi
+}
+
+check_profile_local() {
+	local raw="$1" type id file
+	if [ -z "$raw" ]; then
+		echo "ERROR: No profile specified and nikki.config.profile is empty." >&2
+		echo "Place your YAML in $PROFILES_DIR/ (or create a subscription in LuCI) first." >&2
+		return 1
+	fi
+	case "$raw" in
+		*:*)
+			type="${raw%%:*}"
+			id="${raw#*:}"
+			;;
+		*)
+			type="file"
+			id="$raw"
+			;;
+	esac
+
+	case "$type" in
+		file)
+			file="${PROFILES_DIR}/${id}"
+			;;
+		subscription)
+			file="${SUBSCRIPTIONS_DIR}/${id}.yaml"
+			;;
+		*)
+			echo "ERROR: Unsupported profile type '$type' (expected file or subscription)." >&2
+			return 1
+			;;
+	esac
+
+	if [ ! -s "$file" ]; then
+		echo "ERROR: Profile file not found or empty: $file" >&2
+		if [ "$type" = "subscription" ]; then
+			echo "Hint: update/download this subscription in Nikki LuCI first, or pass a local YAML file." >&2
+		fi
+		return 1
+	fi
+
+	if ! grep -q "1053" "$file"; then
+		echo "WARNING: '$file' does not appear to mention port 1053." >&2
+		echo "In core-only mode dnsmasq will forward to 127.0.0.1#1053; ensure dns.listen is 0.0.0.0:1053 (or [::]:1053)." >&2
+	fi
+
+	printf '%s\n' "$type:$id"
+	return 0
+}
+
+apply_nikki_uci() {
+	local profile_value="$1"
+	uci set nikki.config.profile="$profile_value" || return 1
+	uci set nikki.config.core_only='1' || return 1
+	uci set nikki.config.enabled='1' || return 1
+	uci set nikki.config.start_delay='0' || return 1
+	uci set nikki.config.test_profile='1' || return 1
+	uci set nikki.procd.env_skip_system_ipv6_check='1' || return 1
+	uci set nikki.procd.rlimit_nofile_soft='65536' || return 1
+	uci set nikki.procd.rlimit_nofile_hard='65536' || return 1
+	uci commit nikki || return 1
+
+	# Offloading bypasses TUN; keep it off.
+	if uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
+		uci set firewall.@defaults[0].flow_offloading='0'
+		uci set firewall.@defaults[0].flow_offloading_hw='0'
+		uci commit firewall
+	fi
+	return 0
+}
+
+apply_dnsmasq_forward() {
+	uci set dhcp.@dnsmasq[0].noresolv='1' || return 1
+	uci -q delete dhcp.@dnsmasq[0].server || true
+	uci add_list dhcp.@dnsmasq[0].server='127.0.0.1#1053' || return 1
+	uci set dhcp.@dnsmasq[0].ednspacket_max='1232' || return 1
+	uci set dhcp.@dnsmasq[0].dnsforwardmax='150' || return 1
+	uci set dhcp.@dnsmasq[0].cachesize='2000' || return 1
+	uci -q delete dhcp.@dnsmasq[0].min_cache_ttl || true
+	uci set dhcp.@dnsmasq[0].max_cache_ttl='3600' || return 1
+	uci commit dhcp || return 1
+	/etc/init.d/dnsmasq restart || return 1
+	return 0
+}
+
+restore_dnsmasq() {
+	uci -q delete dhcp.@dnsmasq[0].server || true
+	uci -q delete dhcp.@dnsmasq[0].noresolv || true
+	uci -q delete dhcp.@dnsmasq[0].max_cache_ttl || true
+	uci commit dhcp || return 1
+	/etc/init.d/dnsmasq restart || return 1
+	return 0
+}
+
+enable_core_only() {
+	local requested="$1" profile_value i
+	if [ ! -x /etc/init.d/nikki ] && [ ! -f /etc/init.d/nikki ]; then
+		echo "ERROR: /etc/init.d/nikki not found. Is luci-app-nikki installed?" >&2
+		exit 1
+	fi
+
+	if [ -z "$requested" ]; then
+		requested="$(get_uci nikki.config.profile)"
+	fi
+	profile_value="$(check_profile_local "$requested")" || exit 1
+	echo "Using profile: $profile_value"
+
+	# Nikki's own test_profile=1 validates the profile with the proper -d working dir before starting.
+	apply_nikki_uci "$profile_value" || { echo "ERROR: failed to write Nikki UCI config." >&2; exit 1; }
+
+	echo "Starting Nikki..."
+	/etc/init.d/nikki enable >/dev/null 2>&1 || true
+	/etc/init.d/nikki restart
+
+	echo "Waiting up to ${WAIT_SECONDS}s for mihomo DNS (UDP :1053)..."
+	i=0
+	while [ "$i" -lt "$WAIT_SECONDS" ]; do
+		if port_1053_listening; then
+			break
+		fi
+		sleep 1
+		i=$((i + 1))
+	done
+
+	if ! port_1053_listening; then
+		echo "ERROR: mihomo DNS is NOT listening on :1053 after ${WAIT_SECONDS}s." >&2
+		echo "dnsmasq has NOT been switched (or restored), your internet DNS is still intact." >&2
+		if [ "$(get_uci 'dhcp.@dnsmasq[0].noresolv')" = "1" ]; then
+			restore_dnsmasq || true
+		fi
+		/etc/init.d/nikki stop >/dev/null 2>&1 || true
+		if [ -f "$CORE_LOG" ]; then
+			echo "--- last lines of $CORE_LOG ---" >&2
+			tail -n 20 "$CORE_LOG" >&2
+		fi
+		exit 1
+	fi
+
+	echo "mihomo DNS is listening on :1053. Switching dnsmasq forward now..."
+	apply_dnsmasq_forward || { echo "ERROR: failed to configure dnsmasq, rolling back..." >&2; restore_dnsmasq; exit 1; }
+
+	echo ""
+	echo "Done. Verification:"
+	nslookup baidu.com 127.0.0.1 2>&1 | tail -n 6 || true
+	cat <<EOF
+
+Next checks:
+  1. LAN client DNS is 192.168.2.1 (DHCP default). 'nslookup baidu.com 192.168.2.1' should work
+     (198.18.x.x means fake-ip; real CN IPs are normal when cn_domain uses real-ip filtering).
+  2. Dashboard: http://192.168.2.1:9090/ui (user/password from your YAML secret/authentication).
+  3. To roll back to plain DNS at any time: yaof-nikki-setup --disable
+EOF
+}
+
+disable_core_only() {
+	if [ -f /etc/init.d/nikki ]; then
+		uci set nikki.config.enabled='0' 2>/dev/null || true
+		uci commit nikki 2>/dev/null || true
+		/etc/init.d/nikki stop >/dev/null 2>&1 || true
+		/etc/init.d/nikki disable >/dev/null 2>&1 || true
+	fi
+	echo "Restoring default dnsmasq DNS..."
+	restore_dnsmasq || { echo "ERROR: failed to restart dnsmasq." >&2; exit 1; }
+	echo "Rolled back. Nikki is disabled and dnsmasq uses normal upstream DNS."
+	nslookup baidu.com 127.0.0.1 2>&1 | tail -n 6 || true
+}
+
+case "${1:---status}" in
+	--enable|enable)
+		enable_core_only "${2:-}"
+		;;
+	--disable|disable)
+		disable_core_only
+		;;
+	--status|status)
+		show_status
+		;;
+	-h|--help|help)
+		usage
+		;;
+	*)
+		usage >&2
+		exit 1
+		;;
+esac

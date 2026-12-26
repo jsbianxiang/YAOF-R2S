@@ -36,7 +36,7 @@ dns:
 
 # 域名嗅探（fake-ip 模式下可选，默认关闭以节省 R2S CPU）：
 # - fake-ip 域名靠映射表还原，不依赖嗅探；
-# - 关闭后，fake-ip-filter 中 real-ip 的域名（cn_domain / direct-domain 等）只能按 IP/GEOIP 规则匹配；
+# - 关闭后，real-ip 域名（如 cn_domain）仍可靠 withMapping 缓存的「真实 IP→域名」（按应答 TTL）供 TUN 反查域名；仅缓存过期/共享 CDN IP 被覆盖/绕过 mihomo DNS 时才退回纯 IP 规则（direct-domain 建议放 fake-ip 以保证一对一映射稳定命中）；
 # - 如需对 real-ip 域名/硬编码 IP 连接还原域名参与规则匹配，把 enable 改为 true 并采用折衷参数：
 #   parse-pure-ip: true（写入 SniffHost 供规则匹配）、override-destination: false（不重解析目标 IP），仅 HTTP override。
 sniffer:
@@ -46,7 +46,8 @@ sniffer:
   # 对所有未获取到域名的流量强制嗅探（官方默认 true）；开启后纯 IP 连接可还原域名参与规则匹配
   parse-pure-ip: false
   # 是否用嗅探结果作为实际访问目标（官方默认 true）；
-  # 全局 false + HTTP true：规则可按嗅探域名匹配（SniffHost），但不重解析目标 IP
+  # 全局 false + HTTP true：规则可按嗅探域名匹配（SniffHost），但发给代理端的目标仍是原 IP；
+  # 若需让代理端按域名远端解析纯 IP 连接（兼容 IPv4-only 落地节点），把全局改为 true（force-dns-mapping: false 下不影响 fake-ip 流量）
   override-destination: false
   sniff:
     HTTP:
@@ -75,6 +76,7 @@ sniffer:
   # skip-dst-address:
   #   - 192.168.0.3/32
 
+# 完整参数说明版见 nikki-recommended-config.yaml 的 tun 段（含全部源码字段、默认值及互斥约束注释）。
 tun:
   enable: true
   # mihomo 自研协议栈（默认）；异常时可尝试 mixed / system
@@ -142,6 +144,6 @@ tun:
 #     behavior: ipcidr
 #     format: mrs
 #     url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
-#     path: ./ruleset/cn_ip.mrs
+#     path: ./rule-providers/cn_ip.mrs
 #     interval: 86400
 #     # proxy: DIRECT   # GitHub 直连失败时改为代理组名，或改用 gh-proxy 镜像地址

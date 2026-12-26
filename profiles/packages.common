@@ -12,20 +12,20 @@ system-addon
 -luci-i18n-3cat-zh-cn
 -luci-i18n-airconnect-zh-cn
 -luci-i18n-ap-modem-zh-cn
-luci-i18n-appdpi-zh-cn
+-luci-i18n-appdpi-zh-cn
 luci-i18n-arpbind-zh-cn
-luci-i18n-bandix-zh-cn
+-luci-i18n-bandix-zh-cn
 luci-i18n-base-zh-cn
 -luci-i18n-daeuniverse-zh-cn
 -luci-i18n-ddns-zh-cn
 luci-i18n-filemanager-zh-cn
 luci-i18n-firewall-zh-cn
-luci-i18n-flowcone-zh-cn
+-luci-i18n-flowcone-zh-cn
 -luci-i18n-homeproxy-zh-cn
 -luci-i18n-natmapt-zh-cn
 luci-i18n-nikki-zh-cn
 luci-i18n-package-manager-zh-cn
-luci-i18n-partexp-zh-cn
+-luci-i18n-partexp-zh-cn
 luci-i18n-sqm-zh-cn
 -luci-i18n-upnp-zh-cn
 luci-i18n-vantage-theme-zh-cn
@@ -36,7 +36,8 @@ luci-i18n-zerotier-zh-cn
 # Proxy & eBPF
 # 取消上游预装：另一套 eBPF 代理，只用 Nikki
 -luci-app-daeuniverse
-luci-app-flowcone
+# 取消上游预装：另一套 eBPF 分流（依赖 flowcone + nat6），只用 Nikki TUN，避免双代理接管冲突
+-luci-app-flowcone
 # 取消上游预装：另一套代理（sing-box），只用 Nikki
 -luci-app-homeproxy
 luci-app-nikki
@@ -45,14 +46,17 @@ luci-app-nikki
 mihomo-meta
 # 用户自定义预装：排除 alpha 内核
 -mihomo-alpha
-vmlinux-btf
+# 取消上游预装：CO-RE eBPF 专用内核 BTF 文件（占用数 MB Flash），不用 eBPF 分流则不需要
+-vmlinux-btf
 
 # Network & Routing
 # 取消上游预装：光猫拨号 + R2S 二级路由，可直接访问光猫管理页
 -luci-app-ap-modem
-luci-app-appdpi
+# 取消上游预装：DPI 应用识别后台在 R2S 上额外吃 CPU，分流已由 mihomo 规则完成
+-luci-app-appdpi
 luci-app-arpbind
-luci-app-bandix
+# 取消上游预装：带宽监控面板与 SQM 重叠，且依赖 bandix -> zoneinfo-all（数十 MB 时区数据）白占 Flash
+-luci-app-bandix
 # 取消上游预装：需要公网 IPv4，家用 CGNAT 不适用
 -luci-app-ecmp-optimizer
 # 取消上游预装：依赖光猫支持 NAT-PMP/PCP
@@ -80,16 +84,19 @@ ethtool
 kmod-fs-f2fs
 kmod-tcp-bbr
 luci-app-filemanager
-luci-app-partexp
+# 取消上游预装：一次性扩容工具却拖入 parted/btrfs-progs/e2fsprogs/f2fs-tools 等重型依赖链；
+# 确需网页扩容时可临时 `apk add luci-app-partexp` 用完后 `apk del luci-app-partexp` 卸载
+-luci-app-partexp
 # 用户自定义预装：OpenSSH SFTP 服务端，配合 Dropbear 提供 SFTP 访问
 openssh-sftp-server
 zram-swap
 
 # USB Tethering
-kmod-usb-net-cdc-ether
-kmod-usb-net-ipheth
-kmod-usb-net-rndis
-usbmuxd
+# 取消上游预装：固定宽带接线使用，不插手机 USB 共享网络或 USB 网卡（usbmuxd 为常驻守护进程）
+-kmod-usb-net-cdc-ether
+-kmod-usb-net-ipheth
+-kmod-usb-net-rndis
+-usbmuxd
 
 # Base Packages
 -dnsmasq

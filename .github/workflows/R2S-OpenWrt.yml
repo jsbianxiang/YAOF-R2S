@@ -9,6 +9,11 @@ on:
         type: string
         default: "latest"
 
+# Avoid concurrent builds overwriting the same daily tag/release or racing on cache saves.
+concurrency:
+  group: build-r2s-openwrt
+  cancel-in-progress: false
+
 permissions:
   contents: write
   actions: write
@@ -34,32 +39,13 @@ jobs:
         id: resolve-ver
         shell: bash
         run: |
-          req="${{ inputs.version }}"
-          default_major="25.12"
-          [ -n "$req" ] && [ "$req" != "latest" ] || req="$default_major"
-
-          versions=$(curl -fsSL --retry 3 https://downloads.openwrt.org/releases/ 2>/dev/null | \
-            grep -oE 'href="[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?/"' | \
-            sed 's/href="//;s/\///;s/"//' | sort -V || true)
-
-          if [ -z "$versions" ]; then
-            versions=$(git ls-remote --tags --refs https://github.com/openwrt/openwrt.git 2>/dev/null | awk -F'/' '{print $NF}' | sed 's/^v//' || true)
-          fi
-
-          resolved=""
-          if echo "$versions" | grep -qx "$req"; then
-            resolved="$req"
-          else
-            escaped_req="${req//./\\.}"
-            resolved=$(echo "$versions" | grep -E "^${escaped_req}\.[0-9]+" | grep -v 'rc' | sort -V | tail -n 1 || true)
-            if [ -z "$resolved" ]; then
-              resolved=$(echo "$versions" | grep -E "^${escaped_req}" | grep -v 'rc' | sort -V | tail -n 1 || true)
-            fi
-          fi
-
-          [ -n "$resolved" ] || resolved="${req:-25.12.6}"
-          echo "Resolved OpenWrt version: ${resolved}"
+          resolved="$(bash scripts/resolve-version.sh "${{ inputs.version }}")"
+          build_date="$(date -u +%Y%m%d)"
+          build_date_dash="$(date -u +%Y-%m-%d)"
+          echo "Resolved OpenWrt version: ${resolved}, build date: ${build_date_dash}"
           echo "version=${resolved}" >> "$GITHUB_OUTPUT"
+          echo "build_date=${build_date}" >> "$GITHUB_OUTPUT"
+          echo "build_date_dash=${build_date_dash}" >> "$GITHUB_OUTPUT"
 
       - name: Restore ImageBuilder Archive
         id: ib-cache
@@ -68,8 +54,7 @@ jobs:
           path: .cache/imagebuilder/openwrt-imagebuilder-${{ steps.resolve-ver.outputs.version }}-rockchip-armv8.Linux-x86_64.tar.zst
           key: ib-v1-${{ runner.os }}-${{ runner.arch }}-rockchip-armv8-${{ steps.resolve-ver.outputs.version }}
 
-      - name: Download ImageBuilder on Cache Miss
-        if: steps.ib-cache.outputs.cache-hit != 'true'
+      - name: Verify or Download ImageBuilder (SHA256 Checked)
         shell: bash
         run: bash scripts/download-imagebuilder.sh rockchip armv8 "${{ steps.resolve-ver.outputs.version }}"
 
@@ -84,28 +69,69 @@ jobs:
         shell: bash
         run: |
           chmod +x ./scripts/build.sh
-          ./scripts/build.sh \
+          BUILD_DATE="${{ steps.resolve-ver.outputs.build_date_dash }}" ./scripts/build.sh \
             rockchip \
             armv8 \
             friendlyarm_nanopi-r2s \
             packages.rockchip \
             "${{ steps.resolve-ver.outputs.version }}"
 
+      - name: Generate Release Notes
+        shell: bash
+        run: |
+          {
+            echo "## YAOF-R2S 固件构建"
+            echo ""
+            echo "- OpenWrt 版本：\`${{ steps.resolve-ver.outputs.version }}\`"
+            echo "- 构建日期：\`${{ steps.resolve-ver.outputs.build_date_dash }}\`（UTC）"
+            echo "- 源码提交：[\`${{ github.sha }}\`](https://github.com/${{ github.repository }}/commit/${{ github.sha }})（左侧 Source code 与本固件严格对应）"
+            echo ""
+            echo "### 文件校验"
+            echo ""
+            echo "下载后可执行 \`sha256sum -c sha256sums.txt\` 核对镜像完整性。固件内容："
+            echo ""
+            echo '```'
+            cat artifact/sha256sums.txt
+            echo '```'
+            echo ""
+            echo "### 缺包跳过检查（非关键包）"
+            echo ""
+            if [ -s artifact/skipped-packages.txt ] && [ "$(cat artifact/skipped-packages.txt)" != "无" ]; then
+              echo "> [!WARNING]"
+              echo "> 以下可选软件包在本次构建时于仓库中不可用，**未打入固件**（关键包缺失会直接中止构建）："
+              echo ""
+              while read -r p; do [ -n "$p" ] && echo "- \`$p\`"; done < artifact/skipped-packages.txt
+            else
+              echo "无缺失包，所有预装包均已打入固件（关键包 \`luci-app-nikki\` / \`mihomo-meta\` / \`dnsmasq-full\` 已通过 manifest 强校验）。"
+            fi
+            echo ""
+            echo "### 版本格式说明"
+            echo ""
+            echo "- 优先下载 \`*squashfs-sysupgrade.img.gz\`（支持恢复出厂与 failsafe）。"
+            echo "- 本 Release 为该次构建独立 tag，不会与其他日期构建混放。"
+            echo "- 刷机后代理配置方法及一键启用脚本见仓库 README（\`yaof-nikki-setup\`）。"
+          } > release-notes.md
+
       - name: Upload Artifacts to Job
         uses: actions/upload-artifact@v6
         with:
-          name: YAOF-R2S-${{ steps.resolve-ver.outputs.version }}
-          path: artifact/*.img.gz
+          name: YAOF-R2S-${{ steps.resolve-ver.outputs.version }}-${{ steps.resolve-ver.outputs.build_date }}
+          path: |
+            artifact/*.img.gz
+            artifact/sha256sums.txt
           if-no-files-found: error
           retention-days: 7
 
       - name: Publish to GitHub Releases
         uses: ncipollo/release-action@v1
         with:
-          name: YAOF-OpenWrt-${{ steps.resolve-ver.outputs.version }}
-          tag: ${{ steps.resolve-ver.outputs.version }}
+          name: YAOF-OpenWrt-${{ steps.resolve-ver.outputs.version }} (${{ steps.resolve-ver.outputs.build_date_dash }})
+          tag: ${{ steps.resolve-ver.outputs.version }}-${{ steps.resolve-ver.outputs.build_date }}
           commit: ${{ github.sha }}
+          makeLatest: true
           allowUpdates: true
+          removeArtifacts: true
           replacesArtifacts: true
+          bodyFile: release-notes.md
           token: ${{ secrets.GITHUB_TOKEN }}
-          artifacts: artifact/*.img.gz
+          artifacts: artifact/*.img.gz,artifact/sha256sums.txt
