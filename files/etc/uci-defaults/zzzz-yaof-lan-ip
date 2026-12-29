@@ -1,169 +1,29 @@
 #!/bin/sh
-# 出厂默认设置：修改 LAN 地址、将 WAN 改为静态地址、配置 WAN6 DNS、关闭防火墙流量卸载
-# （光猫拨号 + R2S 二级路由 + Nikki 仅内核 TUN 透明代理）。
-# 位于 /etc/uci-defaults/，首次开机由 /etc/init.d/boot 的 uci_apply_defaults() 执行；
-# 返回 0 后脚本被自动删除（只生效一次），失败返回非 0，脚本保留到下次开机重试。
 
-# ======================== 可修改配置 ========================
-# LAN 地址：24.10 及更早版本 netmask 默认 255.255.255.0，可写 "192.168.1.1"；
-# 25.12 及以后必须使用 CIDR 写法。
-lan_ip_address="192.168.2.1/24"
+# 仅在手动执行时开启日志；若放入 uci-defaults 建议留意敏感信息
+# exec >/tmp/setup.log 2>&1
 
-# WAN 静态地址：R2S 的 WAN 口接在光猫 LAN（192.168.1.0/24）下，固定为 192.168.1.2；
-# 网关为光猫地址 192.168.1.1，DNS 使用阿里公共 DNS（不依赖光猫 DNS 转发）。
-wan_ip_address="192.168.1.2/24"
-wan_gateway="192.168.1.1"
-wan_dns_servers="223.5.5.5 223.6.6.6"
+uci -q get network.lan >/dev/null 2>&1 || exit 1
 
-# WAN6 DNS：忽略 RA 下发的 DNS，固定使用阿里公共 IPv6 DNS。
-wan6_dns_servers="2400:3200::1 2400:3200:baba::1"
+# 按固件版本二选一：
+# 25.12+ (CIDR):
+uci set network.lan.proto='static' || exit 1
+uci set network.lan.ipaddr='192.168.2.1/24' || exit 1
+uci -q delete network.lan.netmask
 
-# ======================== 公共逻辑 ========================
-# 日志写入脚本专属文件，避免与其他 uci-defaults 脚本共用 /tmp/setup.log 互相截断。
-exec >/tmp/zzzz-yaof-lan-ip.log 2>&1
+# 24.10 及更早 (如需要请替换上面三行):
+# uci set network.lan.proto='static' || exit 1
+# uci set network.lan.ipaddr='192.168.2.1' || exit 1
+# uci set network.lan.netmask='255.255.255.0' || exit 1
 
-configure_lan() {
-	local current
+if uci -q get network.wan6 >/dev/null 2>&1; then
+    uci set network.wan6.peerdns='0' || exit 1
+    uci -q delete network.wan6.dns
+fi
 
-	if ! uci -q get network.lan >/dev/null 2>&1; then
-		echo "network.lan not found, skip"
-		return 0
-	fi
+uci commit network || exit 1
 
-	current="$(uci -q get network.lan.ipaddr)"
-	if [ "$current" = "$lan_ip_address" ]; then
-		echo "LAN ipaddr already $lan_ip_address"
-		return 0
-	fi
-	case "$current" in
-		""|"192.168.1.1"|"192.168.1.1/24") ;;
-		*)
-			echo "LAN ipaddr already customized ($current), keep it"
-			return 0
-			;;
-	esac
+# 若不是在 uci-defaults 首次启动阶段执行，可取消下一行注释立即生效：
+# /etc/init.d/network reload
 
-	uci set network.lan.proto='static' || return 1
-	uci set network.lan.ipaddr="$lan_ip_address" || return 1
-	# 25.12 使用 CIDR 写法，清理旧配置可能残留的 netmask 字段
-	uci -q delete network.lan.netmask || true
-	uci commit network || return 1
-	echo "LAN ipaddr set to $lan_ip_address"
-}
-
-# 仅在 network.wan 存在时改写：proto 为空/dhcp/已是目标静态地址才写入；
-# 已是其他协议（如 pppoe）或已配置为其他静态地址时视为用户自定义，保留不动。
-configure_wan_static() {
-	local current_proto current_ip current_gw current_dns desired server
-
-	if ! uci -q get network.wan >/dev/null 2>&1; then
-		echo "network.wan not found, skip"
-		return 0
-	fi
-
-	desired=""
-	for server in $wan_dns_servers; do
-		desired="${desired}${desired:+ }$server"
-	done
-
-	current_proto="$(uci -q get network.wan.proto)"
-	current_ip="$(uci -q get network.wan.ipaddr)"
-	current_gw="$(uci -q get network.wan.gateway)"
-	current_dns="$(uci -q get network.wan.dns)"
-
-	if [ "$current_proto" = "static" ] && [ "$current_ip" = "$wan_ip_address" ] && \
-		[ "$current_gw" = "$wan_gateway" ] && [ "$current_dns" = "$desired" ]; then
-		echo "network.wan already static $wan_ip_address"
-		return 0
-	fi
-	case "$current_proto" in
-		""|"dhcp"|"static") ;;
-		*)
-			echo "network.wan proto already customized ($current_proto), keep it"
-			return 0
-			;;
-	esac
-	if [ "$current_proto" = "static" ] && [ -n "$current_ip" ] && [ "$current_ip" != "$wan_ip_address" ]; then
-		echo "network.wan already customized static ($current_ip), keep it"
-		return 0
-	fi
-
-	uci set network.wan.proto='static' || return 1
-	uci set network.wan.ipaddr="$wan_ip_address" || return 1
-	uci set network.wan.gateway="$wan_gateway" || return 1
-	# 25.12 使用 CIDR 写法，清理旧配置可能残留的 netmask / peerdns 字段
-	uci -q delete network.wan.netmask || true
-	uci -q delete network.wan.peerdns || true
-	uci -q delete network.wan.dns || true
-	for server in $wan_dns_servers; do
-		uci add_list "network.wan.dns=$server" || return 1
-	done
-	uci commit network || return 1
-	echo "network.wan set to static $wan_ip_address (gateway $wan_gateway, dns $desired)"
-}
-
-# 仅在 network.wan6 存在时改写：dns 为空或已是目标值时写入 peerdns=0 + 阿里 IPv6 DNS；
-# 已配置为其他非空 dns 时视为用户自定义，保留不动。
-configure_wan6_dns() {
-	local current_dns desired server
-
-	if ! uci -q get network.wan6 >/dev/null 2>&1; then
-		echo "network.wan6 not found, skip"
-		return 0
-	fi
-
-	desired=""
-	for server in $wan6_dns_servers; do
-		desired="${desired}${desired:+ }$server"
-	done
-
-	current_dns="$(uci -q get network.wan6.dns)"
-	if [ "$current_dns" = "$desired" ]; then
-		echo "network.wan6 DNS already $desired"
-		return 0
-	fi
-	if [ -n "$current_dns" ]; then
-		echo "network.wan6 DNS already customized ($current_dns), keep it"
-		return 0
-	fi
-
-	uci set network.wan6.peerdns=0 || return 1
-	uci -q delete network.wan6.dns || true
-	for server in $wan6_dns_servers; do
-		uci add_list "network.wan6.dns=$server" || return 1
-	done
-	uci commit network || return 1
-	echo "network.wan6 DNS set to $desired (peerdns=0)"
-}
-
-# 关闭防火墙软件/硬件流量卸载：Nikki TUN/透明代理依赖 netfilter/nftables，
-# 开启卸载会使流量绕过 TUN 导致分流异常或掉速；每次执行强制设为 0。
-configure_firewall_offload() {
-	local current_sw current_hw
-
-	if ! uci -q get firewall.@defaults[0] >/dev/null 2>&1; then
-		echo "firewall.@defaults[0] not found, skip"
-		return 0
-	fi
-
-	current_sw="$(uci -q get firewall.@defaults[0].flow_offloading)"
-	current_hw="$(uci -q get firewall.@defaults[0].flow_offloading_hw)"
-	if [ "$current_sw" = "0" ] && [ "$current_hw" = "0" ]; then
-		echo "firewall flow offloading already disabled"
-		return 0
-	fi
-
-	uci set firewall.@defaults[0].flow_offloading='0' || return 1
-	uci set firewall.@defaults[0].flow_offloading_hw='0' || return 1
-	uci commit firewall || return 1
-	echo "firewall flow offloading disabled (flow_offloading=0, flow_offloading_hw=0)"
-}
-
-# ======================== 执行 ========================
-# 各项互相独立，全部尝试执行；任一失败则最终返回非 0，下次开机重试（已成功的项会自动跳过）。
-rc=0
-configure_lan || rc=1
-configure_wan_static || rc=1
-configure_wan6_dns || rc=1
-configure_firewall_offload || rc=1
-exit $rc
+exit 0
